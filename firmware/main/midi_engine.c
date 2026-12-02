@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "midi_ble.h"
 #include "midi_songs.h"
+#include "midi_stream.h"
 #include "orbit.h"
 
 enum { LIVE, PLAYBACK, SOURCES, CHANNELS = 16, NOTES = 128, RX_CAPACITY = 128 };
@@ -63,6 +64,7 @@ static bool report_pending;
 static bool static_screen;
 static unsigned stress_phase;
 static bool repeat_song;
+static bool stream_playing;
 static int64_t stress_deadline;
 static int64_t song_start;
 static size_t song_index, song_count;
@@ -203,6 +205,7 @@ static void route(unsigned source, const uint8_t message[3])
 static void stop_song(void)
 {
     song_start = 0;
+    stream_playing = false;
     midi_songs_release();
     song_index = 0;
     memset(channels[PLAYBACK], 0, sizeof(channels[PLAYBACK]));
@@ -239,6 +242,7 @@ static void play_song(int64_t start)
 static void start_demo(int64_t now)
 {
     stress_phase = 0;
+    midi_stream_cancel();
     stop_song();
     static_screen = true;
     play_song(now);
@@ -249,6 +253,7 @@ static void transport_button(unsigned control, int64_t now)
     switch (control) {
     case 114:
         stress_phase = 0;
+        midi_stream_cancel();
         stop_song();
         break;
     case 115:
@@ -264,6 +269,55 @@ static void transport_button(unsigned control, int64_t now)
     }
 }
 
+static bool dispatch_song_event(const song_event_t *event, unsigned late)
+{
+    if (late > stats.max_song_us) stats.max_song_us = late;
+    midi_songs_timing(late);
+    ++stats.song_events;
+    unsigned kind = event->message[0] >> 4;
+    stats.song_note_offs += kind == 8 || (kind == 9 && !event->message[2]);
+    route(PLAYBACK, event->message);
+    if (midi_usb_available()) {
+        if (!midi_usb_enqueue(event->message)) {
+            ++stats.tx_drops;
+            midi_usb_panic();
+            return false;
+        }
+        song_channels |= 1u << (event->message[0] & 15);
+    }
+    return true;
+}
+
+static int64_t update_stream(int64_t now)
+{
+    int64_t deadline = INT64_MAX;
+    song_event_t event;
+    for (;;) {
+        switch (midi_stream_step(now, &event, &deadline)) {
+        case STREAM_WAIT:
+            return deadline;
+        case STREAM_STARTED:
+            stress_phase = 0;
+            stop_song();
+            static_screen = true;
+            stream_playing = true;
+            orbit_set_mode(true, true);
+            break;
+        case STREAM_RELEASE:
+            stop_song();
+            break;
+        case STREAM_EVENT:
+            if (!dispatch_song_event(&event, 0)) {
+                midi_stream_cancel();
+                stop_song();
+                return deadline;
+            }
+            break;
+        }
+        now = esp_timer_get_time();
+    }
+}
+
 static void update_song(int64_t now)
 {
     if (!song_start) {
@@ -275,24 +329,9 @@ static void update_song(int64_t now)
         if (now < due) {
             break;
         }
-        unsigned late = now - due;
-        if (late > stats.max_song_us) {
-            stats.max_song_us = late;
-        }
-        midi_songs_timing(late);
-        ++stats.song_events;
-        unsigned kind = event->message[0] >> 4;
-        stats.song_note_offs += kind == 8 || (kind == 9 && !event->message[2]);
-        route(PLAYBACK, event->message);
-        if (midi_usb_available()) {
-            if (midi_usb_enqueue(event->message)) {
-                song_channels |= 1u << (event->message[0] & 15);
-            } else {
-                ++stats.tx_drops;
-                midi_usb_panic();
-                stop_song();
-                return;
-            }
+        if (!dispatch_song_event(event, now - due)) {
+            stop_song();
+            return;
         }
         ++song_index;
     }
@@ -357,9 +396,10 @@ static void console(int64_t now)
             break;
         case 'v':
             static_screen = !static_screen;
-            orbit_set_mode(static_screen, song_start != 0);
+            orbit_set_mode(static_screen, song_start != 0 || stream_playing);
             break;
         case 'b':
+            midi_stream_cancel();
             stop_song();
             reset_metrics();
             static_screen = false;
@@ -426,6 +466,7 @@ static void engine(void *arg)
         if (command == SONG_STOP) transport_button(114, now);
         update_stress(now);
         update_song(now);
+        int64_t stream_deadline = update_stream(esp_timer_get_time());
         if (memcmp(simulated_pixels, &sounding[FIRST_PIXEL_NOTE], PIXEL_COUNT)) {
             memcpy(simulated_pixels, &sounding[FIRST_PIXEL_NOTE], PIXEL_COUNT);
             ++stats.led_frames;
@@ -439,7 +480,7 @@ static void engine(void *arg)
             report();
             report_pending = false;
         }
-        int64_t deadline = next_console;
+        int64_t deadline = next_console < stream_deadline ? next_console : stream_deadline;
         if (song_start) {
             int64_t due = song_start + (song_index < song_count
                                         ? song_events[song_index].at_us : song_duration);

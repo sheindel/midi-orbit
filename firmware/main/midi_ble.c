@@ -1,6 +1,7 @@
 #include "midi_ble.h"
 #include "midi_engine.h"
 #include "midi_songs.h"
+#include "midi_stream.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -29,6 +30,9 @@ static const ble_uuid128_t raw = BLE_UUID128_INIT(
 
 static const ble_uuid128_t songs = BLE_UUID128_INIT(
     0x04, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
+
+static const ble_uuid128_t stream = BLE_UUID128_INIT(
+    0x05, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
 
 enum { NO_CONNECTION = BLE_HS_CONN_HANDLE_NONE, ATT_PAYLOAD = 20, FINAL_FRAGMENT = 0x80 };
 static atomic_uint subscription = NO_CONNECTION;
@@ -209,12 +213,33 @@ static int access_songs(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctx
     return 0;
 }
 
+static int access_stream(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn;
+    (void)attr;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[STREAM_STATUS_BYTES];
+        midi_stream_status(status);
+        return os_mbuf_append(ctxt->om, status, sizeof(status)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    uint8_t data[STREAM_WRITE_BYTES];
+    unsigned length = OS_MBUF_PKTLEN(ctxt->om);
+    if (length > sizeof(data) || os_mbuf_copydata(ctxt->om, 0, length, data)) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (!midi_stream_write(data, length)) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    midi_engine_wake();
+    return 0;
+}
+
 static const struct ble_gatt_chr_def characteristics[] = {
     { .uuid = &notes.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
       .val_handle = &note_handle },
     { .uuid = &raw.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
       .val_handle = &raw_handle },
     { .uuid = &songs.u, .access_cb = access_songs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE },
+    { .uuid = &stream.u, .access_cb = access_stream, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE },
     { 0 }
 };
 
@@ -237,6 +262,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         atomic_store(&subscription, NO_CONNECTION);
         atomic_store(&trace_subscription, NO_CONNECTION);
+        midi_stream_disconnect();
+        midi_engine_wake();
         advertise();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:

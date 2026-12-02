@@ -1,6 +1,7 @@
 import { requiredElement } from "./dom.js";
 import { createDebugger } from "./debugger.js";
 import { createSongs } from "./songs.js";
+import { createStream } from "./stream.js";
 
 interface Voice {
     oscillator: OscillatorNode;
@@ -36,6 +37,7 @@ interface AudioGraph {
 
 const midiDebugger = createDebugger();
 const songs = createSongs();
+const songStream = createStream();
 const serviceId = "9f4d4662-d310-4bc5-a12b-10a55cae0001";
 const noteId = "9f4d4662-d310-4bc5-a12b-10a55cae0002";
 const button = requiredElement("#connect", HTMLButtonElement);
@@ -278,6 +280,7 @@ function receive() {
 function disconnected() {
     midiDebugger.disconnect();
     songs.disconnect();
+    songStream.disconnect();
     characteristic?.removeEventListener("characteristicvaluechanged", receive);
     device?.removeEventListener("gattserverdisconnected", disconnected);
     characteristic = undefined;
@@ -316,6 +319,7 @@ button.addEventListener("click", async () => {
         await characteristic.startNotifications();
         await midiDebugger.connect(service);
         await songs.connect(service);
+        await songStream.connect(service);
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {

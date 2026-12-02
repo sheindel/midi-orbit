@@ -87,6 +87,24 @@
         <button id="song-stop" type="button" disabled>Stop</button>
       </div>
       <p id="song-timing"></p>
+      <h3>Stream to board</h3>
+      <p>Use the selected MIDI file and watch how the buffer responds to Bluetooth delays.</p>
+      <div class="trace-toolbar">
+        <label>Prebuffer
+          <select id="stream-prebuffer">
+            <option value="250">250 ms</option>
+            <option value="500">500 ms</option>
+            <option value="1000">1 second</option>
+            <option value="2000" selected>2 seconds</option>
+            <option value="5000">5 seconds</option>
+          </select>
+        </label>
+        <button id="stream-start" type="button" disabled>Stream selected file</button>
+        <button id="stream-pause" type="button" disabled>Pause sender</button>
+        <button id="stream-stop" type="button" disabled>Stop stream</button>
+      </div>
+      <p id="stream-status" role="status">Connect Bluetooth to stream.</p>
+      <p id="stream-metrics"></p>
       <h2>Record a take</h2>
       <div class="trace-toolbar">
         <button id="song-record" type="button" disabled>Record</button>

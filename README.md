@@ -188,6 +188,23 @@ time (including any opening silence in the song), and the ESP32's worst
 scheduler lateness. Use **Refresh board status** after playback for the final
 scheduler reading. Playback uses the board clock after upload.
 
+### Stream MIDI with a buffer
+
+In **Songs**, select a `.mid` file, choose a **Prebuffer** target, and click
+**Stream selected file**. The ESP32 starts on its own clock once it has the
+requested lookahead, has a full queue, or has received the end of a short
+song. The stream has a 512-event queue. As the board plays events, the browser
+uses the reported free slots to send more. Streaming accepts longer files
+than the 2,048-event full upload and needs the browser to stay connected.
+
+The app tries up to 16 events per Bluetooth write and falls back to two
+if the link rejects a larger packet. The metrics show buffer duration,
+queue space, events per second during writes, scheduler delay, and
+underruns. **Pause sender** withholds new events while buffered notes keep
+playing. When that queue empties, the board releases playback notes,
+pauses its song clock, and resumes when the buffer refills. Any notes
+sounding across the gap end at the underrun. Live keyboard input continues.
+
 ### Keyboard and raw MIDI debugger
 
 The **Keyboard** view shows which of the 49 keys are sounding on each track.
