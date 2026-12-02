@@ -275,3 +275,9 @@ if (!navigator.bluetooth) {
     button.disabled = true;
     status.textContent = "Web Bluetooth is unavailable here. Open this page in a compatible browser over HTTPS or localhost.";
 }
+
+if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register(new URL("./sw.js", import.meta.url)).catch(error => {
+        console.warn("MIDI Orbit offline setup failed", error);
+    });
+}

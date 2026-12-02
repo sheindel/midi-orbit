@@ -1,0 +1,53 @@
+const cachePrefix = "midi-orbit-audio-" + self.registration.scope + "-";
+const cacheName = cachePrefix + "v1";
+const assets = [
+    "./",
+    "./orbit-audio.js",
+    "./manifest.webmanifest",
+    "./icons/orbit-180.png",
+    "./icons/orbit-192.png",
+    "./icons/orbit-512.png",
+].map(path => new URL(path, self.registration.scope).href);
+const startUrl = assets[0];
+
+self.addEventListener("install", event => {
+    event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(
+        assets.map(url => new Request(url, { cache: "reload" })),
+    )));
+});
+
+self.addEventListener("activate", event => {
+    event.waitUntil(caches.keys().then(keys => Promise.all(
+        keys.filter(key => key.startsWith(cachePrefix) && key !== cacheName)
+            .map(key => caches.delete(key)),
+    )).then(() => self.clients.claim()));
+});
+
+self.addEventListener("fetch", event => {
+    const { request } = event;
+    const url = new URL(request.url);
+    const entryPoint = request.mode === "navigate" &&
+        (url.origin + url.pathname === startUrl || url.origin + url.pathname === startUrl + "index.html");
+    if (request.method !== "GET" || (!entryPoint && !assets.includes(url.href))) return;
+
+    event.respondWith((async () => {
+        const cache = await caches.open(cacheName);
+        const key = entryPoint ? startUrl : request;
+        try {
+            const response = await fetch(request);
+            if (response.ok) {
+                try {
+                    await cache.put(key, response.clone());
+                } catch (error) {
+                    console.warn("MIDI Orbit could not refresh its offline cache", error);
+                }
+                return response;
+            }
+            return (await cache.match(key)) || response;
+        } catch (error) {
+            const cached = await cache.match(key);
+            if (cached) return cached;
+            throw error;
+        }
+    })());
+});
