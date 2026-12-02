@@ -11,15 +11,11 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "midi_ble.h"
+#include "midi_songs.h"
 #include "orbit.h"
 
 enum { LIVE, PLAYBACK, SOURCES, CHANNELS = 16, NOTES = 128, RX_CAPACITY = 128 };
 enum { FIRST_PIXEL_NOTE = 36, PIXEL_COUNT = 49, STRESS_PHASE_US = 10000000 };
-
-typedef struct {
-    uint32_t at_us;
-    uint8_t message[3];
-} song_event_t;
 
 #include "demo_song.h"
 
@@ -69,7 +65,9 @@ static unsigned stress_phase;
 static bool repeat_song;
 static int64_t stress_deadline;
 static int64_t song_start;
-static size_t song_index;
+static size_t song_index, song_count;
+static uint32_t song_duration;
+static const song_event_t *song_events;
 static uint16_t song_channels;
 
 static void wake(void *arg)
@@ -83,7 +81,7 @@ void midi_engine_input(const uint8_t packet[4], bool launchkey)
     unsigned cable = packet[0] >> 4;
     // Transport may arrive on the performance or InControl cable.
     bool transport = launchkey && cable <= 1 && packet[1] >> 4 == 11 &&
-                     packet[2] >= 114 && packet[2] <= 116;
+                     packet[2] >= 114 && packet[2] <= 117;
     if ((cable && !transport) || (packet[0] & 15) != (packet[1] >> 4) ||
         packet[1] < 0x80 || packet[1] >= 0xf0 || packet[2] >= 128 || packet[3] >= 128) {
         return;
@@ -205,6 +203,7 @@ static void route(unsigned source, const uint8_t message[3])
 static void stop_song(void)
 {
     song_start = 0;
+    midi_songs_release();
     song_index = 0;
     memset(channels[PLAYBACK], 0, sizeof(channels[PLAYBACK]));
     refresh_all();
@@ -228,6 +227,10 @@ static void stop_song(void)
 
 static void play_song(int64_t start)
 {
+    song_count = sizeof(demo_song) / sizeof(demo_song[0]);
+    song_duration = DEMO_DURATION_US;
+    song_events = midi_songs_play(&song_count, &song_duration);
+    if (!song_events) song_events = demo_song;
     song_start = start;
     song_index = 0;
     orbit_set_mode(static_screen, true);
@@ -255,6 +258,9 @@ static void transport_button(unsigned control, int64_t now)
         repeat_song = !repeat_song;
         ESP_LOGI(TAG, "Song repeat %s", repeat_song ? "on" : "off");
         break;
+    case 117:
+        midi_songs_toggle_recording();
+        break;
     }
 }
 
@@ -263,8 +269,8 @@ static void update_song(int64_t now)
     if (!song_start) {
         return;
     }
-    while (song_index < sizeof(demo_song) / sizeof(demo_song[0])) {
-        const song_event_t *event = &demo_song[song_index];
+    while (song_index < song_count) {
+        const song_event_t *event = &song_events[song_index];
         int64_t due = song_start + event->at_us;
         if (now < due) {
             break;
@@ -273,6 +279,7 @@ static void update_song(int64_t now)
         if (late > stats.max_song_us) {
             stats.max_song_us = late;
         }
+        midi_songs_timing(late);
         ++stats.song_events;
         unsigned kind = event->message[0] >> 4;
         stats.song_note_offs += kind == 8 || (kind == 9 && !event->message[2]);
@@ -289,8 +296,8 @@ static void update_song(int64_t now)
         }
         ++song_index;
     }
-    if (now >= song_start + DEMO_DURATION_US) {
-        int64_t next = song_start + DEMO_DURATION_US;
+    if (now >= song_start + song_duration) {
+        int64_t next = song_start + song_duration;
         stop_song();
         if (stress_phase || repeat_song) {
             play_song(next);
@@ -405,6 +412,7 @@ static void engine(void *arg)
                     transport_button(event.packet[2], esp_timer_get_time());
                 }
             } else {
+                midi_songs_record(&event.packet[1], event.at_us);
                 route(LIVE, &event.packet[1]);
             }
         }
@@ -413,6 +421,9 @@ static void engine(void *arg)
             console(now);
             next_console = now + 10000;
         }
+        unsigned command = midi_songs_command();
+        if (command == SONG_PLAY) start_demo(now);
+        if (command == SONG_STOP) transport_button(114, now);
         update_stress(now);
         update_song(now);
         if (memcmp(simulated_pixels, &sounding[FIRST_PIXEL_NOTE], PIXEL_COUNT)) {
@@ -430,8 +441,8 @@ static void engine(void *arg)
         }
         int64_t deadline = next_console;
         if (song_start) {
-            int64_t due = song_start + (song_index < sizeof(demo_song) / sizeof(demo_song[0])
-                                        ? demo_song[song_index].at_us : DEMO_DURATION_US);
+            int64_t due = song_start + (song_index < song_count
+                                        ? song_events[song_index].at_us : song_duration);
             if (due < deadline) {
                 deadline = due;
             }
@@ -443,6 +454,11 @@ static void engine(void *arg)
             esp_timer_stop(wake_timer);
         }
     }
+}
+
+void midi_engine_wake(void)
+{
+    if (engine_task) wake(NULL);
 }
 
 void midi_engine_start(void)

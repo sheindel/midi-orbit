@@ -1,6 +1,8 @@
 import { createDebugger } from "./debugger.js";
+import { createSongs } from "./songs.js";
 
 const midiDebugger = createDebugger();
+const songs = createSongs();
 const serviceId = "9f4d4662-d310-4bc5-a12b-10a55cae0001";
 const noteId = "9f4d4662-d310-4bc5-a12b-10a55cae0002";
 const button = document.querySelector("#connect");
@@ -96,6 +98,7 @@ function configureAudio() {
 
 function applyNotes(track, notes) {
     midiDebugger.notes(track.index, notes);
+    if (track.index) songs.notes(notes);
     const now = audio.currentTime;
     for (const [note, voice] of track.voices) {
         if (!notes.has(note)) {
@@ -228,6 +231,7 @@ function receive(event) {
 
 function disconnected() {
     midiDebugger.disconnect();
+    songs.disconnect();
     characteristic?.removeEventListener("characteristicvaluechanged", receive);
     device?.removeEventListener("gattserverdisconnected", disconnected);
     characteristic = undefined;
@@ -264,6 +268,7 @@ button.addEventListener("click", async () => {
         characteristic.addEventListener("characteristicvaluechanged", receive);
         await characteristic.startNotifications();
         await midiDebugger.connect(service);
+        await songs.connect(service);
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {

@@ -1,0 +1,197 @@
+import { encodeTake, parseMidi } from "./midi-file.js";
+
+const characteristicId = "9f4d4662-d310-4bc5-a12b-10a55cae0004";
+const command = { begin: 1, append: 2, commit: 3, play: 4, stop: 5, record: 6, finish: 7, chunk: 8 };
+const button = name => document.querySelector("#song-" + name);
+const status = document.querySelector("#songs-status");
+const timing = button("timing");
+const file = button("file");
+const takeStatus = document.querySelector("#take-status");
+
+export function createSongs() {
+    let characteristic;
+    let busy = false;
+    let state;
+    let pendingStart;
+    let playbackTiming = "";
+    let sounding = false;
+
+    function controls() {
+        const unavailable = !characteristic || busy;
+        for (const name of ["play", "stop", "record", "refresh"]) button(name).disabled = unavailable;
+        button("upload").disabled = unavailable || !file.files.length;
+        button("download").disabled = unavailable || !state?.count || state.recording;
+        button("record").textContent = state?.recording ? "Finish recording" : "Record";
+        takeStatus.textContent = state?.recording ? "Recording live input on the ESP32."
+            : state?.count ? state.count + " events recorded." + (state.truncated ? " Recording reached the board limit." : "")
+            : "";
+    }
+
+    async function readStatus(target) {
+        const data = await target.readValue();
+        if (data.byteLength !== 16 || data.getUint8(0) !== 0) throw new Error("Unexpected board status.");
+        if (characteristic !== target) return;
+        const flags = data.getUint8(1);
+        state = {
+            recording: Boolean(flags & 1), truncated: Boolean(flags & 2),
+            count: data.getUint16(2, true), duration: data.getUint32(4, true),
+            uploaded: data.getUint16(8, true), lateness: data.getUint32(10, true), generation: data.getUint16(14, true),
+        };
+        timing.textContent = [playbackTiming, state.lateness ?
+            "Worst ESP32 scheduling delay so far: " + (state.lateness / 1000).toFixed(2) + " ms." : ""]
+            .filter(Boolean).join(" ");
+        controls();
+    }
+
+    async function run(action) {
+        const target = characteristic;
+        if (!target || busy) return;
+        busy = true;
+        controls();
+        try {
+            await action(target, values => {
+                if (characteristic !== target) throw new Error("Bluetooth disconnected.");
+                return target.writeValueWithResponse(Uint8Array.from(values));
+            });
+        } catch (error) {
+            if (characteristic === target) status.textContent = error.message || "Bluetooth operation failed.";
+        } finally {
+            if (characteristic === target) {
+                busy = false;
+                controls();
+            }
+        }
+    }
+
+    file.addEventListener("change", controls);
+    button("refresh").addEventListener("click", () => run(async target => {
+        await readStatus(target);
+        status.textContent = state.uploaded ? state.uploaded + " song events loaded on the board." : "The built-in demo is ready.";
+    }));
+
+    button("upload").addEventListener("click", () => run(async (target, write) => {
+        const selection = file.files[0];
+        if (selection.size > 2 * 1024 * 1024) throw new Error("Choose a MIDI file under 2 MB.");
+        const { events, duration } = parseMidi(await selection.arrayBuffer());
+        const header = new Uint8Array(7);
+        header[0] = command.begin;
+        const start = new DataView(header.buffer);
+        start.setUint16(1, events.length, true);
+        start.setUint32(3, duration, true);
+        const started = performance.now();
+        await write(header);
+        for (let i = 0; i < events.length; i += 2) {
+            const count = Math.min(events.length - i, 2);
+            const bytes = new Uint8Array(1 + count * 7);
+            bytes[0] = command.append;
+            const view = new DataView(bytes.buffer);
+            for (let n = 0; n < count; ++n) {
+                const event = events[i + n];
+                view.setUint32(1 + n * 7, event.time, true);
+                bytes.set(event.message, 5 + n * 7);
+            }
+            await write(bytes);
+            if (i % 16 === 0) status.textContent = "Uploading " + (i + count) + " / " + events.length + " events…";
+        }
+        await write([command.commit]);
+        const seconds = (performance.now() - started) / 1000;
+        await readStatus(target);
+        status.textContent = selection.name + " · " + events.length + " events uploaded in " + seconds.toFixed(2) + " s.";
+    }));
+
+    button("play").addEventListener("click", () => run(async (target, write) => {
+        const request = { at: performance.now(), waitForRelease: sounding };
+        pendingStart = request;
+        playbackTiming = "";
+        timing.textContent = "";
+        try {
+            await write([command.play]);
+        } catch (error) {
+            pendingStart = undefined;
+            throw error;
+        }
+        status.textContent = "Play requested. The ESP32 schedules notes on its own clock.";
+        // Check the timing report after playback has started. Refresh can read the final peak.
+        setTimeout(() => {
+            if (characteristic === target && !busy) run(readStatus);
+        }, 1200);
+    }));
+
+    button("stop").addEventListener("click", () => run(async (target, write) => {
+        pendingStart = undefined;
+        await write([command.stop]);
+        await readStatus(target);
+        status.textContent = "Playback stopped.";
+    }));
+
+    button("record").addEventListener("click", () => run(async (target, write) => {
+        await readStatus(target);
+        await write([state.recording ? command.finish : command.record]);
+        await readStatus(target);
+    }));
+
+    button("download").addEventListener("click", () => run(async (target, write) => {
+        await readStatus(target);
+        const { count, duration, recording, generation } = state;
+        if (!count || recording) throw new Error("Finish a recording with at least one MIDI event first.");
+        const events = [];
+        for (let offset = 0; offset < count; offset += 2) {
+            await write([command.chunk, offset & 255, offset >> 8, generation & 255, generation >> 8]);
+            const data = await target.readValue();
+            const expected = Math.min(count - offset, 2);
+            if (data.getUint8(0) !== 1 || data.byteLength !== 1 + expected * 7) {
+                throw new Error("The recording changed during download. Refresh board status and try again.");
+            }
+            for (let i = 1; i < data.byteLength; i += 7) {
+                events.push({
+                    time: data.getUint32(i, true),
+                    message: [data.getUint8(i + 4), data.getUint8(i + 5), data.getUint8(i + 6)],
+                });
+            }
+            if (offset % 16 === 0) takeStatus.textContent = "Downloading " + events.length + " / " + count + " events…";
+        }
+        const blob = new Blob([encodeTake(events, duration)], { type: "audio/midi" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "midi-orbit-take.mid";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        status.textContent = "Downloaded " + events.length + " MIDI events.";
+    }));
+
+    return {
+        async connect(service) {
+            try {
+                characteristic = await service.getCharacteristic(characteristicId);
+                await readStatus(characteristic);
+                status.textContent = state.uploaded ? state.uploaded + " song events loaded on the board." : "The built-in demo is ready.";
+            } catch {
+                characteristic = undefined;
+                status.textContent = "Song transfer requires the updated MIDI Orbit firmware.";
+            }
+            controls();
+        },
+        disconnect() {
+            characteristic = undefined;
+            state = undefined;
+            pendingStart = undefined;
+            playbackTiming = "";
+            timing.textContent = "";
+            busy = sounding = false;
+            status.textContent = "Connect Bluetooth to upload or record.";
+            controls();
+        },
+        notes(notes) {
+            sounding = Boolean(notes.size);
+            if (!pendingStart) return;
+            if (!sounding) pendingStart.waitForRelease = false;
+            else if (!pendingStart.waitForRelease) {
+                playbackTiming = "Play to first note in browser: " +
+                    Math.round(performance.now() - pendingStart.at) + " ms (includes any opening silence).";
+                pendingStart = undefined;
+                timing.textContent = playbackTiming;
+            }
+        },
+    };
+}

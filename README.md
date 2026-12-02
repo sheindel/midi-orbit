@@ -163,6 +163,25 @@ Refresh the page and reconnect after flashing. The browser releases its
 voices on disconnect or if updates stop. USB MIDI, the screen, and local
 playback can run with the browser closed.
 
+### Upload songs and record MIDI
+
+Open **Songs** in the browser app, connect Bluetooth, then choose a format 0
+or 1 `.mid` file and click **Upload**. The browser follows tempo changes and
+sends up to 2,048 channel events to the board. **Play on board** or the
+Launchkey's Play button selects the uploaded song if one is loaded. The
+built-in demo is available after a reset. Uploads and takes live in board
+RAM until reset.
+
+**Record** captures live USB MIDI events with timestamps on the board. Play
+some notes, click **Finish recording**, then **Download MIDI** to save a
+Standard MIDI File. You can also toggle recording with the Launchkey's Record
+button and use **Refresh board status** to see the take.
+
+The Songs view reports Bluetooth upload time, Play-to-first-browser-note
+time (including any opening silence in the song), and the ESP32's worst
+scheduler lateness. Use **Refresh board status** after playback for the final
+scheduler reading. Playback uses the board clock after upload.
+
 ### Keyboard and raw MIDI debugger
 
 The **Keyboard** view shows which of the 49 keys are sounding on each track.

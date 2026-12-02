@@ -9,6 +9,7 @@
 #include "usb/usb_host.h"
 #include "midi_engine.h"
 #include "midi_ble.h"
+#include "midi_songs.h"
 #include "orbit.h"
 
 static const char *TAG = "midi";
@@ -402,6 +403,7 @@ void app_main(void)
     ESP_ERROR_CHECK(usb_host_client_register(&client_config, &client));
     transmit_queue = xQueueCreate(128, sizeof(midi_message_t));
     ESP_ERROR_CHECK(transmit_queue ? ESP_OK : ESP_ERR_NO_MEM);
+    midi_songs_init();
     midi_ble_start();
     midi_engine_start();
     ESP_ERROR_CHECK(xTaskCreate(host_events, "usb_host", 4096, NULL, 5, NULL)

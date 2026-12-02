@@ -1,10 +1,12 @@
 const cachePrefix = "midi-orbit-audio-" + self.registration.scope + "-";
-const cacheName = cachePrefix + "v2";
+const cacheName = cachePrefix + "v3";
 const assets = [
     "./",
     "./orbit-audio.js",
     "./debugger.js",
     "./debugger.css",
+    "./songs.js",
+    "./midi-file.js",
     "./manifest.webmanifest",
     "./icons/orbit-180.png",
     "./icons/orbit-192.png",

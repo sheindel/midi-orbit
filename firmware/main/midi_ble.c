@@ -1,4 +1,6 @@
 #include "midi_ble.h"
+#include "midi_engine.h"
+#include "midi_songs.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -24,6 +26,9 @@ static const ble_uuid128_t notes = BLE_UUID128_INIT(
 
 static const ble_uuid128_t raw = BLE_UUID128_INIT(
     0x03, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
+
+static const ble_uuid128_t songs = BLE_UUID128_INIT(
+    0x04, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
 
 enum { NO_CONNECTION = BLE_HS_CONN_HANDLE_NONE, ATT_PAYLOAD = 20, FINAL_FRAGMENT = 0x80 };
 static atomic_uint subscription = NO_CONNECTION;
@@ -185,11 +190,31 @@ static int access_note(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
 
+static int access_songs(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn;
+    (void)attr;
+    (void)arg;
+    uint8_t data[20];
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        unsigned length = midi_songs_read(data);
+        return os_mbuf_append(ctxt->om, data, length) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    unsigned length = OS_MBUF_PKTLEN(ctxt->om);
+    if (length > sizeof(data) || os_mbuf_copydata(ctxt->om, 0, length, data)) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (!midi_songs_write(data, length)) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    midi_engine_wake();
+    return 0;
+}
+
 static const struct ble_gatt_chr_def characteristics[] = {
     { .uuid = &notes.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
       .val_handle = &note_handle },
     { .uuid = &raw.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
       .val_handle = &raw_handle },
+    { .uuid = &songs.u, .access_cb = access_songs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE },
     { 0 }
 };
 

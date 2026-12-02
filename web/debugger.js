@@ -181,7 +181,7 @@ export function createDebugger() {
 
     function updateView() {
         const requested = location.hash.slice(1);
-        view = ["mixer", "keyboard", "raw-midi"].includes(requested) ? requested : "mixer";
+        view = ["mixer", "songs", "keyboard", "raw-midi"].includes(requested) ? requested : "mixer";
         for (const link of links) {
             const selected = link.hash === "#" + view;
             document.querySelector(link.hash + "-view").hidden = !selected;

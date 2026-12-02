@@ -40,6 +40,7 @@
     <button id="connect" type="button">Connect Bluetooth</button>
     <nav class="views" aria-label="App views">
       <a href="#mixer">Mixer</a>
+      <a href="#songs">Songs</a>
       <a href="#keyboard">Keyboard</a>
       <a href="#raw-midi">Raw MIDI</a>
     </nav>
@@ -75,6 +76,24 @@
         <output aria-label="Sounding notes">No notes playing</output>
       </section>
     </template>
+    </section>
+    <section id="songs-view" hidden>
+      <h2>Songs</h2>
+      <p id="songs-status" role="status">Connect Bluetooth to upload or record.</p>
+      <label>Song file <input id="song-file" type="file" accept=".mid,.midi,audio/midi"></label>
+      <div class="trace-toolbar">
+        <button id="song-upload" type="button" disabled>Upload</button>
+        <button id="song-play" type="button" disabled>Play on board</button>
+        <button id="song-stop" type="button" disabled>Stop</button>
+      </div>
+      <p id="song-timing"></p>
+      <h2>Record a take</h2>
+      <div class="trace-toolbar">
+        <button id="song-record" type="button" disabled>Record</button>
+        <button id="song-download" type="button" disabled>Download MIDI</button>
+        <button id="song-refresh" type="button" disabled>Refresh board status</button>
+      </div>
+      <p id="take-status"></p>
     </section>
     <section id="keyboard-view" hidden>
       <h2>Launchkey 49 MkII</h2>
