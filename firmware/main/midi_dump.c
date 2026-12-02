@@ -89,6 +89,9 @@ static void sent(usb_transfer_t *transfer)
         return;
     }
     const uint8_t *packet = transfer->data_buffer;
+    for (int offset = 0; offset + 4 <= transfer->actual_num_bytes; offset += 4) {
+        midi_ble_trace(true, packet + offset);
+    }
     if (packet[0] >> 4) {
         lit_pad = packet[3] ? packet[2] : 0;
     } else {
@@ -233,6 +236,7 @@ static void received(usb_transfer_t *transfer)
     for (int offset = 0; offset + 4 <= transfer->actual_num_bytes; offset += 4) {
         const uint8_t *packet = &transfer->data_buffer[offset];
         ESP_LOGD(TAG, "USB-MIDI %02X %02X %02X %02X", packet[0], packet[1], packet[2], packet[3]);
+        midi_ble_trace(false, packet);
         midi_engine_input(packet, launchkey_mkii);
         if (launchkey_mkii && packet[0] == 0x09 && packet[1] == 0x90 &&
             packet[2] < 128 && packet[3] > 0 && packet[3] < 128) {

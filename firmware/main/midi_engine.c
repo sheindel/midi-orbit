@@ -423,6 +423,7 @@ static void engine(void *arg)
         midi_ble_controls(&controls);
         midi_ble_publish(LIVE, track_notes[LIVE]);
         midi_ble_publish(PLAYBACK, track_notes[PLAYBACK]);
+        midi_ble_flush_trace();
         if (report_pending) {
             report();
             report_pending = false;

@@ -163,6 +163,20 @@ Refresh the page and reconnect after flashing. The browser releases its
 voices on disconnect or if updates stop. USB MIDI, the screen, and local
 playback can run with the browser closed.
 
+### Keyboard and raw MIDI debugger
+
+The **Keyboard** view shows which of the 49 keys are sounding on each track.
+It also follows transmitted fader, knob, and wheel positions. Pad and button
+activity reflects USB events received while the debugger is open.
+
+The **Raw MIDI** view shows the most recent 300 USB-MIDI event packets with
+direction, cable number, board timestamp, all four original bytes, and a
+decoded label. Capture subscribes to a separate BLE characteristic while
+the debugger is open. The ESP32 uses a bounded queue, so a busy link can
+drop trace packets without blocking normal MIDI. The app reports observed
+sequence gaps. **Pause** stops capture and **Clear** removes the displayed
+history. Upgrade the board firmware and reconnect to enable raw capture.
+
 ## Bench notes
 
 ### Keyboard and USB host

@@ -6,6 +6,8 @@
 
 #include "esp_timer.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -20,9 +22,20 @@ static ble_uuid128_t service = BLE_UUID128_INIT(
 static const ble_uuid128_t notes = BLE_UUID128_INIT(
     0x02, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
 
+static const ble_uuid128_t raw = BLE_UUID128_INIT(
+    0x03, 0x00, 0xae, 0x5c, 0xa5, 0x10, 0x2b, 0xa1, 0xc5, 0x4b, 0x10, 0xd3, 0x62, 0x46, 0x4d, 0x9f);
+
 enum { NO_CONNECTION = BLE_HS_CONN_HANDLE_NONE, ATT_PAYLOAD = 20, FINAL_FRAGMENT = 0x80 };
 static atomic_uint subscription = NO_CONNECTION;
-static uint16_t note_handle;
+static uint16_t note_handle, raw_handle;
+static atomic_uint trace_subscription = NO_CONNECTION;
+static QueueHandle_t trace_queue;
+
+enum { TRACE_BYTES = 10, TRACE_CAPACITY = 128 };
+typedef struct {
+    unsigned subscription;
+    uint8_t bytes[TRACE_BYTES];
+} trace_record_t;
 static uint8_t own_addr_type;
 
 typedef struct {
@@ -32,10 +45,51 @@ typedef struct {
     int64_t sent_at;
 } snapshot_t;
 
-static bool notify(unsigned connection, const uint8_t *packet, unsigned size)
+static bool notify(unsigned connection, uint16_t handle, const uint8_t *packet, unsigned size)
 {
     struct os_mbuf *buffer = ble_hs_mbuf_from_flat(packet, size);
-    return buffer && !ble_gatts_notify_custom((uint16_t)connection, note_handle, buffer);
+    return buffer && !ble_gatts_notify_custom((uint16_t)connection, handle, buffer);
+}
+
+// Only the USB client task produces trace records. Never wait for a BLE reader.
+void midi_ble_trace(bool output, const uint8_t packet[4])
+{
+    static uint8_t sequence;
+    unsigned current = atomic_load(&trace_subscription);
+    if ((uint16_t)current == NO_CONNECTION) {
+        return;
+    }
+    uint32_t us = (uint32_t)esp_timer_get_time();
+    trace_record_t record = {
+        .subscription = current,
+        .bytes = { sequence++, output, us, us >> 8, us >> 16, us >> 24,
+                   packet[0], packet[1], packet[2], packet[3] },
+    };
+    xQueueSend(trace_queue, &record, 0);
+}
+
+void midi_ble_flush_trace(void)
+{
+    static int64_t last_send;
+    unsigned current = atomic_load(&trace_subscription);
+    int64_t now = esp_timer_get_time();
+    if ((uint16_t)current == NO_CONNECTION || now - last_send < 5000) {
+        return;
+    }
+
+    uint8_t packet[ATT_PAYLOAD];
+    unsigned length = 0;
+    trace_record_t record;
+    while (length + TRACE_BYTES <= sizeof(packet) && xQueueReceive(trace_queue, &record, 0) == pdTRUE) {
+        if (record.subscription == current) {
+            memcpy(packet + length, record.bytes, TRACE_BYTES);
+            length += TRACE_BYTES;
+        }
+    }
+    if (length) {
+        last_send = now;
+        notify(current, raw_handle, packet, length);
+    }
 }
 
 // Independent snapshots let the browser recover a missing update for either track.
@@ -79,7 +133,7 @@ void midi_ble_publish(unsigned track, const uint8_t notes[128])
         if (note == sizeof(state->active)) {
             packet[1] |= FINAL_FRAGMENT;
         }
-        if (!notify(current, packet, size)) {
+        if (!notify(current, note_handle, packet, size)) {
             return;
         }
         state->next_note = note;
@@ -112,9 +166,9 @@ void midi_ble_controls(const midi_ble_controls_t *controls)
     memcpy(&extra[1], controls->extra, sizeof(controls->extra));
     bool refresh = current != previous_subscription || now - sent_at >= 250000;
     bool base_sent = (!refresh && !memcmp(controls, &previous, offsetof(midi_ble_controls_t, extra))) ||
-                     notify(current, packet, sizeof(packet));
+                     notify(current, note_handle, packet, sizeof(packet));
     bool extra_sent = (!refresh && !memcmp(controls->extra, previous.extra, sizeof(controls->extra))) ||
-                      notify(current, extra, sizeof(extra));
+                      notify(current, note_handle, extra, sizeof(extra));
     if (base_sent && extra_sent) {
         previous = *controls;
         previous_subscription = current;
@@ -134,6 +188,8 @@ static int access_note(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
 static const struct ble_gatt_chr_def characteristics[] = {
     { .uuid = &notes.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
       .val_handle = &note_handle },
+    { .uuid = &raw.u, .access_cb = access_note, .flags = BLE_GATT_CHR_F_NOTIFY,
+      .val_handle = &raw_handle },
     { 0 }
 };
 
@@ -155,6 +211,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         atomic_store(&subscription, NO_CONNECTION);
+        atomic_store(&trace_subscription, NO_CONNECTION);
         advertise();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
@@ -164,6 +221,10 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                          ? (++generation << 16) | event->subscribe.conn_handle : NO_CONNECTION);
             ESP_LOGI(TAG, "Browser notifications %s",
                      event->subscribe.cur_notify ? "enabled" : "disabled");
+        } else if (event->subscribe.attr_handle == raw_handle) {
+            static unsigned trace_generation;
+            atomic_store(&trace_subscription, event->subscribe.cur_notify
+                         ? (++trace_generation << 16) | event->subscribe.conn_handle : NO_CONNECTION);
         }
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -223,6 +284,11 @@ void midi_ble_start(void)
     }
     if (nimble_port_init() != ESP_OK) {
         ESP_LOGW(TAG, "BLE controller initialization failed");
+        return;
+    }
+    trace_queue = xQueueCreate(TRACE_CAPACITY, sizeof(trace_record_t));
+    if (!trace_queue) {
+        ESP_LOGW(TAG, "BLE trace queue allocation failed");
         return;
     }
     ble_svc_gap_init();

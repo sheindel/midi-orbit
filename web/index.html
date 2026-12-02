@@ -7,6 +7,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" href="./icons/orbit-192.png">
   <link rel="apple-touch-icon" href="./icons/orbit-180.png">
+  <link rel="stylesheet" href="./debugger.css">
   <title>MIDI Orbit Audio</title>
   <style>
     * { box-sizing: border-box; }
@@ -37,6 +38,12 @@
     <h1>MIDI Orbit Audio</h1>
     <p id="status" role="status">Connect to the ESP32, then play the Launchkey.</p>
     <button id="connect" type="button">Connect Bluetooth</button>
+    <nav class="views" aria-label="App views">
+      <a href="#mixer">Mixer</a>
+      <a href="#keyboard">Keyboard</a>
+      <a href="#raw-midi">Raw MIDI</a>
+    </nav>
+    <section id="mixer-view">
     <label>Master volume <input id="volume" type="range" min="0" max="127" value="83"></label>
     <div class="wheels">
       <span>Pitch <strong id="pitch">0.00 st</strong></span>
@@ -68,6 +75,42 @@
         <output aria-label="Sounding notes">No notes playing</output>
       </section>
     </template>
+    </section>
+    <section id="keyboard-view" hidden>
+      <h2>Launchkey 49 MkII</h2>
+      <p class="legend"><span class="live-dot"></span> Live <span class="song-dot"></span> Song</p>
+      <div class="instrument-scroll" tabindex="0" aria-label="Scrollable keyboard diagram">
+        <div class="instrument" id="instrument">
+          <div class="surface">
+            <div class="wheel-bank" id="wheel-bank"></div>
+            <div class="faders" id="faders"></div>
+            <div class="pad-bank">
+              <div class="knobs" id="knobs"></div>
+              <div class="pads" id="pads"></div>
+            </div>
+            <div class="button-bank" id="button-bank"></div>
+          </div>
+          <div class="keys" id="keys" role="img" aria-label="49-key piano with live and playback notes"></div>
+        </div>
+      </div>
+      <p id="keyboard-notes">No notes sounding</p>
+    </section>
+    <section id="raw-midi-view" hidden>
+      <h2>Raw USB MIDI</h2>
+      <p id="trace-status" role="status">Connect Bluetooth to start capturing.</p>
+      <div class="trace-toolbar">
+        <label>Direction <select id="trace-direction"><option value="all">Both</option><option value="in">IN</option><option value="out">OUT</option></select></label>
+        <button type="button" id="trace-pause" aria-pressed="false">Pause</button>
+        <button type="button" id="trace-clear">Clear</button>
+      </div>
+      <p id="trace-count" class="trace-count">0 packets</p>
+      <div class="trace-scroll" tabindex="0" aria-label="Recent MIDI packets">
+        <table>
+          <thead><tr><th scope="col">Board ms</th><th scope="col">USB</th><th scope="col">Cable</th><th scope="col">Bytes</th><th scope="col">Message</th></tr></thead>
+          <tbody id="trace-rows"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
   <script type="module" src="./orbit-audio.js"></script>
 </body>

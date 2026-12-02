@@ -1,3 +1,6 @@
+import { createDebugger } from "./debugger.js";
+
+const midiDebugger = createDebugger();
 const serviceId = "9f4d4662-d310-4bc5-a12b-10a55cae0001";
 const noteId = "9f4d4662-d310-4bc5-a12b-10a55cae0002";
 const button = document.querySelector("#connect");
@@ -92,6 +95,7 @@ function configureAudio() {
 }
 
 function applyNotes(track, notes) {
+    midiDebugger.notes(track.index, notes);
     const now = audio.currentTime;
     for (const [note, voice] of track.voices) {
         if (!notes.has(note)) {
@@ -187,12 +191,14 @@ function receive(event) {
     const data = event.target.value;
     if (data.byteLength === 9 && data.getUint8(0) === 1) {
         receiveControls(data);
+        midiDebugger.controls(data, false);
         return;
     }
     if (data.byteLength === 13 && data.getUint8(0) === 2) {
         const sliders = ["pan", "attack", "release", "resonance", "waveform", "octave"]
             .flatMap(key => tracks.map(track => track[key]));
         applyHardware(sliders, data, 1, hardwareExtra);
+        midiDebugger.controls(data, true);
         return;
     }
     if (data.byteLength < 2 || data.byteLength % 2) return;
@@ -221,6 +227,7 @@ function receive(event) {
 }
 
 function disconnected() {
+    midiDebugger.disconnect();
     characteristic?.removeEventListener("characteristicvaluechanged", receive);
     device?.removeEventListener("gattserverdisconnected", disconnected);
     characteristic = undefined;
@@ -256,6 +263,7 @@ button.addEventListener("click", async () => {
         characteristic = await service.getCharacteristic(noteId);
         characteristic.addEventListener("characteristicvaluechanged", receive);
         await characteristic.startNotifications();
+        await midiDebugger.connect(service);
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {

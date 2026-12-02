@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
@@ -12,3 +13,6 @@ typedef struct {
 void midi_ble_start(void);
 void midi_ble_publish(unsigned track, const uint8_t notes[128]);
 void midi_ble_controls(const midi_ble_controls_t *controls);
+
+void midi_ble_trace(bool output, const uint8_t packet[4]);
+void midi_ble_flush_trace(void);
