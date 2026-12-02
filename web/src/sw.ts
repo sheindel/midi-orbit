@@ -1,8 +1,14 @@
-const cachePrefix = "midi-orbit-audio-" + self.registration.scope + "-";
-const cacheName = cachePrefix + "v3";
+declare const self: ServiceWorkerGlobalScope;
+export {};
+
+const worker = self;
+
+const cachePrefix = "midi-orbit-audio-" + worker.registration.scope + "-";
+const cacheName = cachePrefix + "v4";
 const assets = [
     "./",
     "./orbit-audio.js",
+    "./dom.js",
     "./debugger.js",
     "./debugger.css",
     "./songs.js",
@@ -11,23 +17,23 @@ const assets = [
     "./icons/orbit-180.png",
     "./icons/orbit-192.png",
     "./icons/orbit-512.png",
-].map(path => new URL(path, self.registration.scope).href);
+].map(path => new URL(path, worker.registration.scope).href);
 const startUrl = assets[0];
 
-self.addEventListener("install", event => {
+worker.addEventListener("install", event => {
     event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(
         assets.map(url => new Request(url, { cache: "reload" })),
     )));
 });
 
-self.addEventListener("activate", event => {
+worker.addEventListener("activate", event => {
     event.waitUntil(caches.keys().then(keys => Promise.all(
         keys.filter(key => key.startsWith(cachePrefix) && key !== cacheName)
             .map(key => caches.delete(key)),
-    )).then(() => self.clients.claim()));
+    )).then(() => worker.clients.claim()));
 });
 
-self.addEventListener("fetch", event => {
+worker.addEventListener("fetch", event => {
     const { request } = event;
     const url = new URL(request.url);
     const entryPoint = request.mode === "navigate" &&

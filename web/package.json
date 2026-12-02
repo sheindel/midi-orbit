@@ -1,0 +1,15 @@
+{
+  "name": "midi-orbit-audio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
+    "build": "node scripts/copy-assets.mjs && tsc && tsc -p tsconfig.worker.json",
+    "dev": "npm run build && python3 -m http.server --bind 127.0.0.1 --directory dist 8000"
+  },
+  "devDependencies": {
+    "@types/web-bluetooth": "0.0.22",
+    "typescript": "7.0.2"
+  }
+}

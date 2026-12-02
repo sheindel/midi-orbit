@@ -1,10 +1,27 @@
+import { requiredElement } from "./dom.js";
+
+type UsbMidiPacket = readonly [header: number, status: number, data1: number, data2: number];
+
+interface TraceRecord {
+    direction: "in" | "out";
+    time: string;
+    cable: number;
+    hex: string;
+    message: string;
+}
+
+const systemMessages: Partial<Record<number, string>> = {
+    0xf1: "Time code", 0xf2: "Song position", 0xf3: "Song select", 0xf6: "Tune request",
+    0xf8: "Clock", 0xfa: "Start", 0xfb: "Continue", 0xfc: "Stop", 0xfe: "Active sensing", 0xff: "Reset",
+};
+
 const traceId = "9f4d4662-d310-4bc5-a12b-10a55cae0003";
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
-const nameOf = note => noteNames[note % 12] + (Math.floor(note / 12) - 1);
+const nameOf = (note: number) => noteNames[note % 12] + (Math.floor(note / 12) - 1);
 const blackPitches = new Set([1, 3, 6, 8, 10]);
 const historyLimit = 300;
 
-export function describePacket([header, status, number, value]) {
+export function describePacket([header, status, number, value]: UsbMidiPacket) {
     const cin = header & 15;
     if (cin >= 4 && cin <= 7 && (cin !== 5 || status === 0xf7)) return "SysEx";
     const kind = status >> 4;
@@ -19,30 +36,30 @@ export function describePacket([header, status, number, value]) {
     case 13: return prefix + "Channel pressure " + number;
     case 14: return prefix + "Pitch bend " + (((value << 7) | number) - 8192);
     case 15:
-        return ({ 0xf1: "Time code", 0xf2: "Song position", 0xf3: "Song select", 0xf6: "Tune request",
-            0xf8: "Clock", 0xfa: "Start", 0xfb: "Continue", 0xfc: "Stop", 0xfe: "Active sensing",
-            0xff: "Reset" })[status] || "System message";
+        return systemMessages[status] || "System message";
     default: return "USB-MIDI event (CIN " + cin + ")";
     }
 }
 
-function add(parent, type, className, text) {
+function add<K extends keyof HTMLElementTagNameMap>(
+    parent: ParentNode, type: K, className: string, text?: string | number,
+) {
     const element = document.createElement(type);
     element.className = className;
-    if (text) element.textContent = text;
+    if (text !== undefined) element.textContent = String(text);
     parent.append(element);
     return element;
 }
 
 export function createDebugger() {
-    const keys = new Map();
-    const pads = new Map();
-    const buttons = new Map();
-    const wheels = [];
-    const faders = [];
-    const knobs = [];
-    const activeNotes = [new Map(), new Map()];
-    const keysElement = document.querySelector("#keys");
+    const keys = new Map<number, HTMLSpanElement>();
+    const pads = new Map<number, HTMLSpanElement>();
+    const buttons = new Map<number, HTMLElement>();
+    const wheels: HTMLSpanElement[] = [];
+    const faders: HTMLDivElement[] = [];
+    const knobs: HTMLSpanElement[] = [];
+    const activeNotes: ReadonlyMap<number, number>[] = [new Map(), new Map()];
+    const keysElement = requiredElement("#keys", HTMLElement);
     let white = 0;
     for (let note = 36; note <= 84; ++note) {
         const black = blackPitches.has(note % 12);
@@ -53,11 +70,11 @@ export function createDebugger() {
         keys.set(note, key);
     }
     for (const label of ["Pitch", "Mod"]) {
-        const wheel = add(document.querySelector("#wheel-bank"), "div", "control wheel", label);
+        const wheel = add(requiredElement("#wheel-bank", HTMLElement), "div", "control wheel", label);
         wheels.push(add(wheel, "span", ""));
     }
     for (let index = 0; index < 9; ++index) {
-        const fader = add(document.querySelector("#faders"), "div", "control");
+        const fader = add(requiredElement("#faders", HTMLElement), "div", "control");
         const slot = add(fader, "div", "slot");
         add(slot, "span", "cap");
         add(fader, "span", "", index === 8 ? "M" : index + 1);
@@ -68,35 +85,35 @@ export function createDebugger() {
         buttons.set(51 + index, button);
     }
     for (let index = 0; index < 8; ++index) {
-        const knob = add(document.querySelector("#knobs"), "span", "dial");
+        const knob = add(requiredElement("#knobs", HTMLElement), "span", "dial");
         knob.title = "Knob " + (index + 1);
         knobs.push(knob);
     }
     for (const note of [...Array.from({length: 8}, (_, i) => 44 + i), ...Array.from({length: 8}, (_, i) => 36 + i)]) {
-        const pad = add(document.querySelector("#pads"), "span", "pad");
+        const pad = add(requiredElement("#pads", HTMLElement), "span", "pad");
         pad.title = "Pad note " + note;
         pads.set(note, pad);
     }
     for (const [cc, label] of [[103, "Track ‹"], [102, "Track ›"], [104, "Upper"], [105, "Lower"],
-        [112, "Rewind"], [113, "Forward"], [114, "Stop"], [115, "Play"], [116, "Loop"], [117, "Record"]]) {
-        buttons.set(cc, add(document.querySelector("#button-bank"), "span", "control surface-button", label));
+        [112, "Rewind"], [113, "Forward"], [114, "Stop"], [115, "Play"], [116, "Loop"], [117, "Record"]] as const) {
+        buttons.set(cc, add(requiredElement("#button-bank", HTMLElement), "span", "control surface-button", label));
     }
 
-    const traceStatus = document.querySelector("#trace-status");
-    const count = document.querySelector("#trace-count");
-    const direction = document.querySelector("#trace-direction");
-    const pause = document.querySelector("#trace-pause");
-    const rows = document.querySelector("#trace-rows");
-    const keyboardNotes = document.querySelector("#keyboard-notes");
-    const links = [...document.querySelectorAll(".views a")];
-    const records = [];
-    let view;
+    const traceStatus = requiredElement("#trace-status", HTMLElement);
+    const count = requiredElement("#trace-count", HTMLElement);
+    const direction = requiredElement("#trace-direction", HTMLSelectElement);
+    const pause = requiredElement("#trace-pause", HTMLButtonElement);
+    const rows = requiredElement("#trace-rows", HTMLTableSectionElement);
+    const keyboardNotes = requiredElement("#keyboard-notes", HTMLElement);
+    const links = [...document.querySelectorAll<HTMLAnchorElement>(".views a")];
+    const records: TraceRecord[] = [];
+    let view = "mixer";
     let paused = false;
-    let previousSequence;
+    let previousSequence: number | undefined;
     let skipped = 0;
     let received = 0;
     let pendingRender = false;
-    let characteristic;
+    let characteristic: BluetoothRemoteGATTCharacteristic | undefined;
     let listening = false;
     let subscription = Promise.resolve();
 
@@ -120,7 +137,7 @@ export function createDebugger() {
         }, 100);
     }
 
-    function packetActivity(output, packet) {
+    function packetActivity(output: boolean, packet: UsbMidiPacket) {
         const [header, status, number, value] = packet;
         const kind = status >> 4;
         if (output && (header >> 4) === 1 && status === 0x9f) {
@@ -134,15 +151,18 @@ export function createDebugger() {
         }
     }
 
-    function receive(event) {
-        const data = event.target.value;
-        if (data.byteLength % 10) return;
+    function receive() {
+        const data = characteristic?.value;
+        if (!data || data.byteLength % 10) return;
         for (let offset = 0; offset < data.byteLength; offset += 10) {
             const sequence = data.getUint8(offset);
             if (previousSequence !== undefined) skipped += (sequence - previousSequence - 1) & 255;
             previousSequence = sequence;
             const output = data.getUint8(offset + 1) === 1;
-            const packet = Array.from({ length: 4 }, (_, i) => data.getUint8(offset + 6 + i));
+            const packet: UsbMidiPacket = [
+                data.getUint8(offset + 6), data.getUint8(offset + 7),
+                data.getUint8(offset + 8), data.getUint8(offset + 9),
+            ];
             packetActivity(output, packet);
             if (view !== "raw-midi" || paused) continue;
             records.push({
@@ -184,7 +204,7 @@ export function createDebugger() {
         view = ["mixer", "songs", "keyboard", "raw-midi"].includes(requested) ? requested : "mixer";
         for (const link of links) {
             const selected = link.hash === "#" + view;
-            document.querySelector(link.hash + "-view").hidden = !selected;
+            requiredElement(link.hash + "-view", HTMLElement).hidden = !selected;
             if (selected) link.setAttribute("aria-current", "page");
             else link.removeAttribute("aria-current");
         }
@@ -200,7 +220,7 @@ export function createDebugger() {
         pause.setAttribute("aria-pressed", String(paused));
         setSubscription();
     });
-    document.querySelector("#trace-clear").addEventListener("click", () => {
+    requiredElement("#trace-clear", HTMLButtonElement).addEventListener("click", () => {
         records.length = 0;
         received = skipped = 0;
         renderTrace();
@@ -208,7 +228,7 @@ export function createDebugger() {
     updateView();
 
     return {
-        async connect(service) {
+        async connect(service: BluetoothRemoteGATTService) {
             try {
                 const value = await service.getCharacteristic(traceId);
                 characteristic = value;
@@ -229,7 +249,7 @@ export function createDebugger() {
                 element.removeAttribute("data-lit");
             }
         },
-        notes(track, notes) {
+        notes(track: number, notes: ReadonlyMap<number, number>) {
             activeNotes[track] = notes;
             for (const [note, key] of keys) {
                 const live = activeNotes[0].has(note);
@@ -243,11 +263,11 @@ export function createDebugger() {
             const text = names || "No notes sounding";
             if (keyboardNotes.textContent !== text) keyboardNotes.textContent = text;
         },
-        controls(data, extended) {
-            const setLevel = (element, value) => {
+        controls(data: DataView, extended: boolean) {
+            const setLevel = (element: HTMLElement, value: number) => {
                 if (value < 128) element.style.setProperty("--level", value / 127 * 100 + "%");
             };
-            const setKnob = (element, value) => {
+            const setKnob = (element: HTMLElement, value: number) => {
                 if (value < 128) element.style.setProperty("--angle", (-135 + 270 * value / 127) + "deg");
             };
             if (extended) {

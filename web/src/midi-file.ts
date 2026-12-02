@@ -1,6 +1,15 @@
-const messageSize = status => (status >> 4 === 12 || status >> 4 === 13) ? 2 : 3;
+export type MidiMessage = readonly [status: number, data1: number, data2: number];
 
-export function parseMidi(buffer, maxEvents = 2048) {
+export interface MidiEvent {
+    time: number;
+    message: MidiMessage;
+}
+
+type TimelineItem = { tick: number; tempo: number } | { tick: number; message: MidiMessage };
+
+const messageSize = (status: number) => (status >> 4 === 12 || status >> 4 === 13) ? 2 : 3;
+
+export function parseMidi(buffer: ArrayBuffer, maxEvents = 2048) {
     const bytes = new Uint8Array(buffer);
     const data = new DataView(buffer);
     let end = bytes.length;
@@ -10,7 +19,7 @@ export function parseMidi(buffer, maxEvents = 2048) {
         return bytes[at++];
     };
     const tag = () => String.fromCharCode(read(), read(), read(), read());
-    const integer = size => {
+    const integer = (size: number) => {
         let value = 0;
         for (let i = 0; i < size; ++i) value = value * 256 + read();
         return value;
@@ -24,7 +33,7 @@ export function parseMidi(buffer, maxEvents = 2048) {
         }
         throw new Error("Invalid MIDI variable-length number.");
     };
-    const skip = count => {
+    const skip = (count: number) => {
         if (at + count > end) throw new Error("Invalid MIDI chunk length.");
         at += count;
     };
@@ -39,7 +48,7 @@ export function parseMidi(buffer, maxEvents = 2048) {
     }
     skip(headerSize - 6);
 
-    const timeline = [];
+    const timeline: TimelineItem[] = [];
     let lastTick = 0;
     let eventCount = 0;
     for (let track = 0; track < tracks; ++track) {
@@ -73,7 +82,7 @@ export function parseMidi(buffer, maxEvents = 2048) {
                 skip(variable());
             } else if (status < 0xf0) {
                 running = status;
-                const message = [status, read(), messageSize(status) === 3 ? read() : 0];
+                const message: MidiMessage = [status, read(), messageSize(status) === 3 ? read() : 0];
                 if (message[1] >= 128 || message[2] >= 128) throw new Error("Invalid MIDI message data.");
                 if (++eventCount > maxEvents) throw new Error("This song exceeds the " + maxEvents + "-event limit.");
                 timeline.push({ tick, message });
@@ -91,11 +100,11 @@ export function parseMidi(buffer, maxEvents = 2048) {
     let time = 0;
     let tick = 0;
     let tempo = 500000;
-    const events = [];
+    const events: MidiEvent[] = [];
     for (const item of timeline) {
         time += (item.tick - tick) * tempo / division;
         tick = item.tick;
-        if (item.tempo) tempo = item.tempo;
+        if ("tempo" in item) tempo = item.tempo;
         else events.push({ time: Math.round(time), message: item.message });
     }
     const duration = Math.max(1, Math.round(time + (lastTick - tick) * tempo / division));
@@ -103,17 +112,17 @@ export function parseMidi(buffer, maxEvents = 2048) {
     return { events, duration };
 }
 
-function appendDelta(bytes, delta) {
+function appendDelta(bytes: number[], delta: number) {
     const encoded = [delta & 127];
     while ((delta >>= 7) > 0) encoded.unshift((delta & 127) | 128);
     bytes.push(...encoded);
 }
 
-export function encodeTake(events, duration) {
+export function encodeTake(events: readonly MidiEvent[], duration: number) {
     // 1000 ticks per one-second quarter note gives millisecond timestamps.
     const track = [0, 0xff, 0x51, 3, 0x0f, 0x42, 0x40];
     let tick = 0;
-    const channels = new Set();
+    const channels = new Set<number>();
     for (const { time, message } of events) {
         const next = Math.round(time / 1000);
         appendDelta(track, next - tick);

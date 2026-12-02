@@ -117,11 +117,17 @@ Open the published [MIDI Orbit Audio](https://sheindel.github.io/midi-orbit/)
 in a browser that supports Web Bluetooth. GitHub Pages serves the static app
 over HTTPS. MIDI messages travel directly between the ESP32 and the browser.
 
-From the workspace root, run:
+For local development, use Node.js 24 and Python 3. From the workspace root, run:
 
 ```sh
-python3 -m http.server --bind 127.0.0.1 --directory web 8000
+npm --prefix web ci
+npm --prefix web run dev
 ```
+
+The TypeScript sources are in `web/src`. Use `npm --prefix web run typecheck`
+to check both the app and its service worker, and `npm --prefix web run build`
+to regenerate the static files in `web/dist`. GitHub Pages builds and serves
+that same directory.
 
 Open [MIDI Orbit Audio](http://localhost:8000) in a browser with Web Bluetooth,
 click **Connect Bluetooth**, and select **MIDI Orbit**. Play the Launchkey

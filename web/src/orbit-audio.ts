@@ -1,105 +1,147 @@
+import { requiredElement } from "./dom.js";
 import { createDebugger } from "./debugger.js";
 import { createSongs } from "./songs.js";
+
+interface Voice {
+    oscillator: OscillatorNode;
+    gain: GainNode;
+    level: number;
+}
+
+interface Track {
+    index: number;
+    level: HTMLInputElement;
+    filter: HTMLInputElement;
+    waveform: HTMLSelectElement;
+    mute: HTMLInputElement;
+    pan: HTMLInputElement;
+    attack: HTMLInputElement;
+    release: HTMLInputElement;
+    resonance: HTMLInputElement;
+    octave: HTMLInputElement;
+    notes: HTMLOutputElement;
+    voices: Map<number, Voice>;
+    nodes?: { bus: GainNode; lowpass: BiquadFilterNode; panner: StereoPannerNode };
+    snapshot?: Map<number, number>;
+    sequence?: number;
+    nextFragment?: number;
+    timeout?: number;
+}
+
+interface AudioGraph {
+    context: AudioContext;
+    master: GainNode;
+    vibrato: GainNode;
+}
 
 const midiDebugger = createDebugger();
 const songs = createSongs();
 const serviceId = "9f4d4662-d310-4bc5-a12b-10a55cae0001";
 const noteId = "9f4d4662-d310-4bc5-a12b-10a55cae0002";
-const button = document.querySelector("#connect");
-const volume = document.querySelector("#volume");
-const status = document.querySelector("#status");
-const pitchDisplay = document.querySelector("#pitch");
-const modDisplay = document.querySelector("#modulation");
-const waveforms = ["sine", "triangle", "sawtooth", "square"];
+const button = requiredElement("#connect", HTMLButtonElement);
+const volume = requiredElement("#volume", HTMLInputElement);
+const status = requiredElement("#status", HTMLElement);
+const pitchDisplay = requiredElement("#pitch", HTMLElement);
+const modDisplay = requiredElement("#modulation", HTMLElement);
+const waveforms = ["sine", "triangle", "sawtooth", "square"] as const;
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 
-const tracks = ["Live keyboard", "Song playback"].map((name, index) => {
-    const row = document.querySelector("#track-template").content.firstElementChild.cloneNode(true);
-    row.querySelector("h2").textContent = name;
-    const control = key => row.querySelector(`[data-control="${key}"]`);
-    const track = {
-        index, level: control("level"), filter: control("filter"),
-        waveform: control("waveform"), mute: control("mute"),
-        pan: control("pan"), attack: control("attack"), release: control("release"),
-        resonance: control("resonance"), octave: control("octave"),
-        notes: row.querySelector("output"), voices: new Map(),
+const tracks: Track[] = ["Live keyboard", "Song playback"].map((name, index) => {
+    const template = requiredElement("#track-template", HTMLTemplateElement);
+    const row = requiredElement(".track", HTMLElement, template.content).cloneNode(true);
+    if (!(row instanceof HTMLElement)) throw new Error("Invalid track template");
+    requiredElement("h2", HTMLElement, row).textContent = name;
+    const input = (key: string) => requiredElement(`[data-control="${key}"]`, HTMLInputElement, row);
+    const track: Track = {
+        index, level: input("level"), filter: input("filter"),
+        waveform: requiredElement('[data-control="waveform"]', HTMLSelectElement, row), mute: input("mute"),
+        pan: input("pan"), attack: input("attack"), release: input("release"),
+        resonance: input("resonance"), octave: input("octave"),
+        notes: requiredElement("output", HTMLOutputElement, row), voices: new Map(),
     };
     track.waveform.value = index ? "sine" : "triangle";
     for (const input of row.querySelectorAll("input, select")) {
         input.addEventListener("input", () => setMix(track));
     }
-    document.querySelector("#tracks").append(row);
+    requiredElement("#tracks", HTMLElement).append(row);
     return track;
 });
 
-let audio;
-let master;
-let vibrato;
+let audio: AudioGraph | undefined;
 let bend = 0;
-let device;
-let characteristic;
-let hardware = [];
-let hardwareExtra = [];
+let device: BluetoothDevice | undefined;
+let characteristic: BluetoothRemoteGATTCharacteristic | undefined;
+let hardware: number[] = [];
+let hardwareExtra: number[] = [];
 
-function setMix(track) {
-    if (!track.bus) return;
-    const now = audio.currentTime;
-    track.bus.gain.setTargetAtTime(track.mute.checked ? 0 : (Number(track.level.value) / 127) ** 2, now, 0.012);
-    const cutoff = 100 * (Math.min(16000, audio.sampleRate * 0.45) / 100) ** (Number(track.filter.value) / 127);
-    track.lowpass.frequency.setTargetAtTime(cutoff, now, 0.018);
-    track.lowpass.Q.setTargetAtTime(12 * Number(track.resonance.value) / 127, now, 0.018);
+function waveform(track: Track): OscillatorType {
+    return waveforms.find(option => option === track.waveform.value) ?? "triangle";
+}
+
+function setMix(track: Track) {
+    if (!track.nodes || !audio) return;
+    const { bus, lowpass, panner } = track.nodes;
+    const now = audio.context.currentTime;
+    bus.gain.setTargetAtTime(track.mute.checked ? 0 : (Number(track.level.value) / 127) ** 2, now, 0.012);
+    const cutoff = 100 * (Math.min(16000, audio.context.sampleRate * 0.45) / 100) ** (Number(track.filter.value) / 127);
+    lowpass.frequency.setTargetAtTime(cutoff, now, 0.018);
+    lowpass.Q.setTargetAtTime(12 * Number(track.resonance.value) / 127, now, 0.018);
     const pan = Number(track.pan.value) - 64;
-    track.panner.pan.setTargetAtTime(pan / (pan < 0 ? 64 : 63), now, 0.012);
+    panner.pan.setTargetAtTime(pan / (pan < 0 ? 64 : 63), now, 0.012);
     for (const [note, voice] of track.voices) {
-        voice.oscillator.type = track.waveform.value;
+        voice.oscillator.type = waveform(track);
         voice.oscillator.frequency.setTargetAtTime(noteFrequency(track, note), now, 0.012);
     }
 }
 
-function noteFrequency(track, note) {
+function noteFrequency(track: Track, note: number) {
     return 440 * 2 ** ((note - 69) / 12 + Number(track.octave.value));
 }
 
-function envelope(slider) {
+function envelope(slider: HTMLInputElement) {
     return 0.006 + (Number(slider.value) / 127) ** 2 * 1.2;
 }
 
 function setMaster() {
-    if (master) master.gain.setTargetAtTime(Number(volume.value) / 127, audio.currentTime, 0.02);
+    if (audio) audio.master.gain.setTargetAtTime(Number(volume.value) / 127, audio.context.currentTime, 0.02);
 }
 
 function configureAudio() {
     if (!audio) {
-        audio = new AudioContext({ latencyHint: "interactive" });
-        master = audio.createGain();
-        master.connect(audio.destination);
+        const context = new AudioContext({ latencyHint: "interactive" });
+        const master = context.createGain();
+        const vibrato = context.createGain();
+        audio = { context, master, vibrato };
+        master.connect(context.destination);
         master.gain.value = Number(volume.value) / 127;
         for (const track of tracks) {
-            track.bus = audio.createGain();
-            track.bus.gain.value = 0;
-            track.lowpass = audio.createBiquadFilter();
-            track.lowpass.type = "lowpass";
-            track.lowpass.Q.value = 0;
-            track.panner = audio.createStereoPanner();
-            track.lowpass.connect(track.panner);
-            track.panner.connect(track.bus);
-            track.bus.connect(master);
+            const bus = context.createGain();
+            const lowpass = context.createBiquadFilter();
+            const panner = context.createStereoPanner();
+            track.nodes = { bus, lowpass, panner };
+            bus.gain.value = 0;
+            lowpass.type = "lowpass";
+            lowpass.Q.value = 0;
+            lowpass.connect(panner);
+            panner.connect(bus);
+            bus.connect(master);
             setMix(track);
         }
-        const lfo = audio.createOscillator();
+        const lfo = context.createOscillator();
         lfo.frequency.value = 5;
-        vibrato = audio.createGain();
         vibrato.gain.value = 0;
         lfo.connect(vibrato);
         lfo.start();
     }
-    return audio.resume();
+    return audio.context.resume();
 }
 
-function applyNotes(track, notes) {
+function applyNotes(track: Track, notes: ReadonlyMap<number, number>) {
     midiDebugger.notes(track.index, notes);
     if (track.index) songs.notes(notes);
-    const now = audio.currentTime;
+    if (!audio || !track.nodes) return;
+    const { context, vibrato } = audio;
+    const now = context.currentTime;
     for (const [note, voice] of track.voices) {
         if (!notes.has(note)) {
             voice.gain.gain.cancelAndHoldAtTime(now);
@@ -119,12 +161,12 @@ function applyNotes(track, notes) {
             }
             continue;
         }
-        const oscillator = audio.createOscillator();
-        const gain = audio.createGain();
-        oscillator.type = track.waveform.value;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = waveform(track);
         oscillator.frequency.value = noteFrequency(track, note);
         oscillator.connect(gain);
-        gain.connect(track.lowpass);
+        gain.connect(track.nodes.lowpass);
         if (!track.index) {
             oscillator.detune.value = bend;
             vibrato.connect(oscillator.detune);
@@ -145,8 +187,9 @@ function applyNotes(track, notes) {
     if (track.notes.textContent !== label) track.notes.textContent = label;
 }
 
-function setWheels(pitch, modulation) {
-    const now = audio.currentTime;
+function setWheels(pitch: number, modulation: number) {
+    if (!audio) return;
+    const now = audio.context.currentTime;
     const nextBend = (pitch - 8192) * 200 / (pitch < 8192 ? 8192 : 8191);
     if (bend !== nextBend) {
         bend = nextBend;
@@ -158,11 +201,11 @@ function setWheels(pitch, modulation) {
     const percent = `${Math.round(modulation * 100 / 127)}%`;
     if (modDisplay.textContent !== percent) {
         modDisplay.textContent = percent;
-        vibrato.gain.setTargetAtTime(modulation * 55 / 127, now, 0.014);
+        audio.vibrato.gain.setTargetAtTime(modulation * 55 / 127, now, 0.014);
     }
 }
 
-function receiveControls(data) {
+function receiveControls(data: DataView) {
     const low = data.getUint8(1);
     const high = data.getUint8(2);
     const modulation = data.getUint8(3);
@@ -172,16 +215,18 @@ function receiveControls(data) {
     applyHardware(sliders, data, 4, hardware);
 }
 
-function applyHardware(sliders, data, offset, previous) {
+function applyHardware(
+    sliders: (HTMLInputElement | HTMLSelectElement)[], data: DataView, offset: number, previous: number[],
+) {
     sliders.forEach((slider, index) => {
         const value = data.getUint8(index + offset);
         if (value < 128 && value !== previous[index]) {
             if (slider.matches('[data-control="waveform"]')) {
                 slider.value = waveforms[value >> 5];
             } else if (slider.matches('[data-control="octave"]')) {
-                slider.value = Math.floor(value * 5 / 128) - 2;
+                slider.value = String(Math.floor(value * 5 / 128) - 2);
             } else {
-                slider.value = value;
+                slider.value = String(value);
             }
             slider.dispatchEvent(new Event("input"));
         }
@@ -190,15 +235,16 @@ function applyHardware(sliders, data, offset, previous) {
     });
 }
 
-function receive(event) {
-    const data = event.target.value;
+function receive() {
+    const data = characteristic?.value;
+    if (!data) return;
     if (data.byteLength === 9 && data.getUint8(0) === 1) {
         receiveControls(data);
         midiDebugger.controls(data, false);
         return;
     }
     if (data.byteLength === 13 && data.getUint8(0) === 2) {
-        const sliders = ["pan", "attack", "release", "resonance", "waveform", "octave"]
+        const sliders = (["pan", "attack", "release", "resonance", "waveform", "octave"] as const)
             .flatMap(key => tracks.map(track => track[key]));
         applyHardware(sliders, data, 1, hardwareExtra);
         midiDebugger.controls(data, true);
@@ -249,7 +295,7 @@ function disconnected() {
 }
 
 button.addEventListener("click", async () => {
-    if (device?.gatt.connected) {
+    if (device?.gatt?.connected) {
         device.gatt.disconnect();
         disconnected();
         return;
@@ -262,6 +308,7 @@ button.addEventListener("click", async () => {
         const selection = navigator.bluetooth.requestDevice({ filters: [{ services: [serviceId] }] });
         [device] = await Promise.all([selection, audioReady]);
         device.addEventListener("gattserverdisconnected", disconnected);
+        if (!device.gatt) throw new Error("Bluetooth GATT is unavailable.");
         const server = await device.gatt.connect();
         const service = await server.getPrimaryService(serviceId);
         characteristic = await service.getCharacteristic(noteId);
@@ -272,11 +319,11 @@ button.addEventListener("click", async () => {
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {
-        if (device?.gatt.connected) device.gatt.disconnect();
+        if (device?.gatt?.connected) device.gatt.disconnect();
         disconnected();
-        status.textContent = error.name === "NotFoundError"
+        status.textContent = error instanceof Error && error.name === "NotFoundError"
             ? "No device selected. Try again when MIDI Orbit is nearby."
-            : "Connection failed. " + error.message;
+            : "Connection failed. " + (error instanceof Error ? error.message : String(error));
     } finally {
         button.disabled = false;
     }
@@ -290,7 +337,7 @@ if (!navigator.bluetooth) {
 }
 
 if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register(new URL("./sw.js", import.meta.url)).catch(error => {
+    navigator.serviceWorker.register(new URL("./sw.js", import.meta.url), { type: "module" }).catch(error => {
         console.warn("MIDI Orbit offline setup failed", error);
     });
 }
