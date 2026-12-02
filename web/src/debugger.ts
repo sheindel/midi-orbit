@@ -15,7 +15,6 @@ const systemMessages: Partial<Record<number, string>> = {
     0xf8: "Clock", 0xfa: "Start", 0xfb: "Continue", 0xfc: "Stop", 0xfe: "Active sensing", 0xff: "Reset",
 };
 
-const ledTestId = "9f4d4662-d310-4bc5-a12b-10a55cae0006";
 const traceId = "9f4d4662-d310-4bc5-a12b-10a55cae0003";
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const nameOf = (note: number) => noteNames[note % 12] + (Math.floor(note / 12) - 1);
@@ -120,7 +119,7 @@ export function createDebugger() {
 
     const ledStatus = requiredElement("#led-test-status", HTMLElement);
     const ledButtons = [...document.querySelectorAll<HTMLButtonElement>("#led-test button")];
-    let ledTest: BluetoothRemoteGATTCharacteristic | undefined;
+    let ledTest: ((button: number) => Promise<void>) | undefined;
     let connection: BluetoothRemoteGATTService | undefined;
 
     function setLedButtonsEnabled(enabled: boolean) {
@@ -133,10 +132,10 @@ export function createDebugger() {
             if (!target) return;
             setLedButtonsEnabled(false);
             try {
-                await target.writeValueWithResponse(Uint8Array.of(Number(button.dataset.cc)));
+                await target(Number(button.dataset.cc));
                 if (target === ledTest) ledStatus.textContent = button.textContent + " requested. Check the physical LED.";
-            } catch {
-                if (target === ledTest) ledStatus.textContent = "LED test failed. Check the USB connection to your Launchkey and try again.";
+            } catch (error) {
+                if (target === ledTest) ledStatus.textContent = error instanceof Error ? error.message : "LED test failed.";
             } finally {
                 if (target === ledTest) setLedButtonsEnabled(true);
             }
@@ -223,6 +222,7 @@ export function createDebugger() {
         }).catch(() => {
             if (target === characteristic) traceStatus.textContent = "Could not start the raw MIDI stream. Try reconnecting.";
         });
+        return subscription;
     }
 
     function updateView() {
@@ -264,17 +264,13 @@ export function createDebugger() {
             } catch {
                 if (connection === service) traceStatus.textContent = "Raw capture requires the debugger firmware on your ESP32.";
             }
-            if (connection !== service) return;
-            try {
-                const value = await service.getCharacteristic(ledTestId);
-                if (connection !== service) return;
-                ledTest = value;
-                setLedButtonsEnabled(true);
-                ledStatus.textContent = "Choose a button to test.";
-            } catch {
-                if (connection === service) ledStatus.textContent = "Update the ESP32 firmware to enable the LED test.";
-            }
-            if (connection === service) setSubscription();
+            if (connection === service) await setSubscription();
+        },
+        setLedTest(test?: (button: number) => Promise<void>) {
+            ledTest = test;
+            setLedButtonsEnabled(Boolean(test));
+            ledStatus.textContent = test ? "Choose a button to test."
+                : "The board did not report LED test support. Check the firmware and reconnect.";
         },
         disconnect() {
             connection = undefined;

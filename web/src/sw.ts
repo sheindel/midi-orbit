@@ -4,7 +4,7 @@ export {};
 const worker = self;
 
 const cachePrefix = "midi-orbit-audio-" + worker.registration.scope + "-";
-const cacheName = cachePrefix + "v5";
+const cacheName = cachePrefix + "v6";
 const assets = [
     "./",
     "./orbit-audio.js",
