@@ -15,6 +15,7 @@ const systemMessages: Partial<Record<number, string>> = {
     0xf8: "Clock", 0xfa: "Start", 0xfb: "Continue", 0xfc: "Stop", 0xfe: "Active sensing", 0xff: "Reset",
 };
 
+const ledTestId = "9f4d4662-d310-4bc5-a12b-10a55cae0006";
 const traceId = "9f4d4662-d310-4bc5-a12b-10a55cae0003";
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const nameOf = (note: number) => noteNames[note % 12] + (Math.floor(note / 12) - 1);
@@ -81,7 +82,7 @@ export function createDebugger() {
         fader.title = index === 8 ? "Master fader" : "Fader " + (index + 1);
         faders.push(slot);
         const button = add(fader, "div", "surface-button fader-button");
-        button.title = "Fader button " + (index + 1);
+        button.title = index === 8 ? "Mute/Solo" : "Fader button " + (index + 1);
         buttons.set(51 + index, button);
     }
     for (let index = 0; index < 8; ++index) {
@@ -116,6 +117,31 @@ export function createDebugger() {
     let characteristic: BluetoothRemoteGATTCharacteristic | undefined;
     let listening = false;
     let subscription = Promise.resolve();
+
+    const ledStatus = requiredElement("#led-test-status", HTMLElement);
+    const ledButtons = [...document.querySelectorAll<HTMLButtonElement>("#led-test button")];
+    let ledTest: BluetoothRemoteGATTCharacteristic | undefined;
+    let connection: BluetoothRemoteGATTService | undefined;
+
+    function setLedButtonsEnabled(enabled: boolean) {
+        for (const button of ledButtons) button.disabled = !enabled;
+    }
+
+    for (const button of ledButtons) {
+        button.addEventListener("click", async () => {
+            const target = ledTest;
+            if (!target) return;
+            setLedButtonsEnabled(false);
+            try {
+                await target.writeValueWithResponse(Uint8Array.of(Number(button.dataset.cc)));
+                if (target === ledTest) ledStatus.textContent = button.textContent + " requested. Check the physical LED.";
+            } catch {
+                if (target === ledTest) ledStatus.textContent = "LED test failed. Check the USB connection to your Launchkey and try again.";
+            } finally {
+                if (target === ledTest) setLedButtonsEnabled(true);
+            }
+        });
+    }
 
     function renderTrace() {
         if (pendingRender) return;
@@ -229,16 +255,32 @@ export function createDebugger() {
 
     return {
         async connect(service: BluetoothRemoteGATTService) {
+            connection = service;
             try {
                 const value = await service.getCharacteristic(traceId);
+                if (connection !== service) return;
                 characteristic = value;
                 value.addEventListener("characteristicvaluechanged", receive);
-                setSubscription();
             } catch {
-                traceStatus.textContent = "Raw capture requires the debugger firmware on your ESP32.";
+                if (connection === service) traceStatus.textContent = "Raw capture requires the debugger firmware on your ESP32.";
             }
+            if (connection !== service) return;
+            try {
+                const value = await service.getCharacteristic(ledTestId);
+                if (connection !== service) return;
+                ledTest = value;
+                setLedButtonsEnabled(true);
+                ledStatus.textContent = "Choose a button to test.";
+            } catch {
+                if (connection === service) ledStatus.textContent = "Update the ESP32 firmware to enable the LED test.";
+            }
+            if (connection === service) setSubscription();
         },
         disconnect() {
+            connection = undefined;
+            ledTest = undefined;
+            setLedButtonsEnabled(false);
+            ledStatus.textContent = "Connect Bluetooth to test the LEDs.";
             characteristic?.removeEventListener("characteristicvaluechanged", receive);
             characteristic = undefined;
             listening = false;

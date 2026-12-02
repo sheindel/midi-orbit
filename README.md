@@ -211,6 +211,13 @@ The **Keyboard** view shows which of the 49 keys are sounding on each track.
 It also follows transmitted fader, knob, and wheel positions. Pad and button
 activity reflects USB events received while the debugger is open.
 
+In **Keyboard → Button LED test**, turn off the pad and fader InControl
+buttons and select **Upper round**, **Lower round**, or **Mute/Solo**.
+The ESP32 sends a two-second pulse to the selected LED. Check the physical
+light, then press and release the same button to check input on the
+diagram. The diagram's LED highlight reflects completed USB writes.
+Update the firmware and browser app to use the test.
+
 The **Raw MIDI** view shows the most recent 300 USB-MIDI event packets with
 direction, cable number, board timestamp, all four original bytes, and a
 decoded label. Capture subscribes to a separate BLE characteristic while

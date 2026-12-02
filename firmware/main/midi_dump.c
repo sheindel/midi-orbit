@@ -3,6 +3,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -25,6 +26,12 @@ static bool disconnected;
 static bool launchkey_mkii;
 static uint8_t wanted_pad;
 static uint8_t lit_pad;
+static uint8_t wanted_button;
+static uint8_t lit_button;
+static int64_t button_off_at;
+// The USB task owns the LED state. BLE posts the latest requested button here.
+enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE };
+static atomic_uint led_test_request;
 static QueueHandle_t transmit_queue;
 static atomic_bool transmit_available;
 static atomic_bool panic_requested;
@@ -84,7 +91,7 @@ static void sent(usb_transfer_t *transfer)
             if (in_flight_messages) {
                 atomic_fetch_add(&transmit_errors, in_flight_messages);
                 atomic_store(&panic_requested, true);
-            } else if (transfer->data_buffer[0] >> 4) {
+            } else if (transfer->data_buffer[1] == 0x9f) {
                 wanted_pad = lit_pad;
             }
         }
@@ -94,7 +101,9 @@ static void sent(usb_transfer_t *transfer)
     for (int offset = 0; offset + 4 <= transfer->actual_num_bytes; offset += 4) {
         midi_ble_trace(true, packet + offset);
     }
-    if (packet[0] >> 4) {
+    if (packet[0] == 0x1b) {
+        lit_button = packet[3] ? packet[2] : 0;
+    } else if (packet[0] >> 4) {
         lit_pad = packet[3] ? packet[2] : 0;
     } else {
         unsigned note_offs = 0;
@@ -139,6 +148,21 @@ bool midi_usb_enqueue(const uint8_t message[3])
     if (depth > atomic_load(&transmit_peak)) {
         atomic_store(&transmit_peak, depth);
     }
+    usb_host_client_unblock(client);
+    return true;
+}
+
+bool midi_usb_test_led(uint8_t button)
+{
+    if (button != 59 && button != 104 && button != 105) {
+        return false;
+    }
+    unsigned pending = atomic_load(&led_test_request);
+    do {
+        if (pending == LED_TEST_UNAVAILABLE) {
+            return false;
+        }
+    } while (!atomic_compare_exchange_weak(&led_test_request, &pending, button));
     usb_host_client_unblock(client);
     return true;
 }
@@ -210,6 +234,34 @@ static bool send_playback(void)
     return true;
 }
 
+static bool update_test_led(void)
+{
+    unsigned request = atomic_load(&led_test_request);
+    if (request == LED_TEST_UNAVAILABLE) {
+        return false;
+    }
+    if (request != LED_TEST_IDLE) {
+        // Preserve any command posted just after this exchange for the next loop.
+        wanted_button = atomic_exchange(&led_test_request, LED_TEST_IDLE);
+        button_off_at = esp_timer_get_time() + 2000000;
+    }
+    if (esp_timer_get_time() >= button_off_at) {
+        wanted_button = 0;
+    }
+    if (output_pending || wanted_button == lit_button) {
+        return false;
+    }
+    uint8_t button = lit_button ? lit_button : wanted_button;
+    uint8_t value = lit_button ? 0 : button == 59 ? 127 : PAD_GREEN;
+    encode(output->data_buffer, 1, 0xbf, button, value);
+    in_flight_messages = 0;
+    esp_err_t result = submit_output(1);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "Button LED write submit: %s", esp_err_to_name(result));
+    }
+    return result == ESP_OK;
+}
+
 static void update_pad(void)
 {
     if (!launchkey_mkii || !output || output_pending || disconnected ||
@@ -260,6 +312,7 @@ static esp_err_t start_midi(void)
                      (identity->idProduct == 0x007c || identity->idProduct == 0x7c7a);
     wanted_pad = PAD_FIRST;
     lit_pad = 0;
+    wanted_button = lit_button = 0;
 
     const usb_config_desc_t *config;
     ESP_RETURN_ON_ERROR(usb_host_get_active_config_descriptor(device, &config),
@@ -347,6 +400,7 @@ static esp_err_t start_midi(void)
         active_channels = cleanup_channels = 0;
         cleanup_reset_controllers = false;
         atomic_store(&transmit_available, true);
+        if (launchkey_mkii) atomic_store(&led_test_request, LED_TEST_IDLE);
     }
     return input_pending ? ESP_OK : ESP_FAIL;
 }
@@ -374,6 +428,7 @@ static void device_event(const usb_host_client_event_msg_t *event, void *arg)
         ESP_LOGI(TAG, "Keyboard disconnected");
         disconnected = true;
         atomic_store(&transmit_available, false);
+        atomic_store(&led_test_request, LED_TEST_UNAVAILABLE);
         midi_engine_disconnect();
         if (input_pending) {
             cancel_transfer(input);
@@ -419,7 +474,7 @@ void app_main(void)
         if (disconnected && !input_pending && !output_pending) {
             close_device();
         }
-        if (!send_playback()) {
+        if (!update_test_led() && !send_playback()) {
             update_pad();
         }
     }

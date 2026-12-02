@@ -26,6 +26,7 @@ main:has(.views a[aria-current]:not([href="#mixer"])) { width: min(100%, 1050px)
 .pad[data-lit] { background: #a4eecc; box-shadow: 0 0 8px #a4eecc; }
 .surface-button { border: 1px solid #5b6c80; border-radius: 4px; background: #111826; padding: 1px 2px; }
 .surface-button[data-lit], .surface-button[data-pressed], .pad[data-pressed] { background: #a4eecc; color: #09261c; }
+.surface-button[data-pressed] { outline: 2px solid #e8edf4; }
 .keys { height: 116px; display: flex; position: relative; }
 .key { border: 1px solid #394252; border-radius: 0 0 3px 3px; background: #e8edf4; flex: 1; }
 .key.black { position: absolute; top: 0; left: var(--position); transform: translateX(-50%); width: 2.05%; height: 63%; z-index: 1; background: #141923; }
