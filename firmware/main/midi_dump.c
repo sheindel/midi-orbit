@@ -1,0 +1,418 @@
+#include <stdbool.h>
+#include <stdatomic.h>
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "usb/usb_host.h"
+#include "midi_engine.h"
+#include "midi_ble.h"
+#include "orbit.h"
+
+static const char *TAG = "midi";
+static usb_host_client_handle_t client;
+static usb_device_handle_t device;
+static usb_transfer_t *input;
+static usb_transfer_t *output;
+static int claimed_interface = -1;
+static bool input_pending;
+static bool output_pending;
+static bool disconnected;
+static bool launchkey_mkii;
+static uint8_t wanted_pad;
+static uint8_t lit_pad;
+static QueueHandle_t transmit_queue;
+static atomic_bool transmit_available;
+static atomic_bool panic_requested;
+static atomic_uint transmit_peak;
+static atomic_uint transmit_errors;
+static atomic_uint transmit_sent;
+static atomic_uint transmit_note_offs;
+static unsigned max_packets;
+static uint16_t active_channels;
+static uint16_t cleanup_channels;
+static bool cleanup_reset_controllers;
+static unsigned in_flight_messages;
+
+typedef struct {
+    uint8_t bytes[3];
+} midi_message_t;
+
+// Launchkey MkII: InControl is USB cable 1, and channel 16 gives solid LEDs.
+enum { PAD_FIRST = 36, PAD_COUNT = 16, PAD_GREEN = 64 };
+
+static void close_device(void)
+{
+    if (input) {
+        ESP_ERROR_CHECK(usb_host_transfer_free(input));
+        input = NULL;
+    }
+    if (output) {
+        ESP_ERROR_CHECK(usb_host_transfer_free(output));
+        output = NULL;
+    }
+    if (claimed_interface >= 0) {
+        ESP_ERROR_CHECK(usb_host_interface_release(client, device, claimed_interface));
+        claimed_interface = -1;
+    }
+    ESP_ERROR_CHECK(usb_host_device_close(client, device));
+    device = NULL;
+    disconnected = false;
+}
+
+static void submit_input(void)
+{
+    esp_err_t result = usb_host_transfer_submit(input);
+    input_pending = result == ESP_OK;
+    if (!input_pending) {
+        ESP_LOGW(TAG, "USB read submit: %s", esp_err_to_name(result));
+    }
+}
+
+static void sent(usb_transfer_t *transfer)
+{
+    output_pending = false;
+    if (transfer->status != USB_TRANSFER_STATUS_COMPLETED ||
+        transfer->actual_num_bytes != transfer->num_bytes) {
+        if (!disconnected) {
+            ESP_LOGW(TAG, "USB MIDI write ended with status %d (%d bytes)",
+                     transfer->status, transfer->actual_num_bytes);
+            if (in_flight_messages) {
+                atomic_fetch_add(&transmit_errors, in_flight_messages);
+                atomic_store(&panic_requested, true);
+            } else if (transfer->data_buffer[0] >> 4) {
+                wanted_pad = lit_pad;
+            }
+        }
+        return;
+    }
+    const uint8_t *packet = transfer->data_buffer;
+    if (packet[0] >> 4) {
+        lit_pad = packet[3] ? packet[2] : 0;
+    } else {
+        unsigned note_offs = 0;
+        for (unsigned i = 0; i < in_flight_messages; ++i, packet += 4) {
+            unsigned kind = packet[1] >> 4;
+            note_offs += kind == 8 || (kind == 9 && !packet[3]);
+        }
+        atomic_fetch_add(&transmit_sent, in_flight_messages);
+        atomic_fetch_add(&transmit_note_offs, note_offs);
+    }
+}
+
+static void encode(uint8_t *packet, uint8_t cable, uint8_t status, uint8_t data1, uint8_t data2)
+{
+    packet[0] = (cable << 4) | (status >> 4);
+    packet[1] = status;
+    packet[2] = data1;
+    packet[3] = data2;
+}
+
+static esp_err_t submit_output(unsigned packets)
+{
+    output->num_bytes = packets * 4;
+    esp_err_t result = usb_host_transfer_submit(output);
+    output_pending = result == ESP_OK;
+    return result;
+}
+
+bool midi_usb_available(void)
+{
+    return atomic_load(&transmit_available);
+}
+
+bool midi_usb_enqueue(const uint8_t message[3])
+{
+    midi_message_t item = { { message[0], message[1], message[2] } };
+    if (!midi_usb_available() || atomic_load(&panic_requested) ||
+        xQueueSend(transmit_queue, &item, 0) != pdTRUE) {
+        return false;
+    }
+    unsigned depth = uxQueueMessagesWaiting(transmit_queue);
+    if (depth > atomic_load(&transmit_peak)) {
+        atomic_store(&transmit_peak, depth);
+    }
+    usb_host_client_unblock(client);
+    return true;
+}
+
+void midi_usb_panic(void)
+{
+    atomic_store(&panic_requested, true);
+    usb_host_client_unblock(client);
+}
+
+midi_usb_stats_t midi_usb_metrics(bool reset)
+{
+    if (reset) {
+        atomic_store(&transmit_peak, 0);
+        atomic_store(&transmit_errors, 0);
+        atomic_store(&transmit_sent, 0);
+        atomic_store(&transmit_note_offs, 0);
+    }
+    return (midi_usb_stats_t) {
+        .peak = atomic_load(&transmit_peak),
+        .errors = atomic_load(&transmit_errors),
+        .sent = atomic_load(&transmit_sent),
+        .note_offs = atomic_load(&transmit_note_offs)
+    };
+}
+
+static bool send_playback(void)
+{
+    if (!output || output_pending || disconnected) {
+        return false;
+    }
+    if (atomic_exchange(&panic_requested, false)) {
+        xQueueReset(transmit_queue);
+        cleanup_channels |= active_channels;
+        active_channels = 0;
+        cleanup_reset_controllers = false;
+    }
+    unsigned count = 0;
+    while (count < max_packets) {
+        uint8_t *packet = &output->data_buffer[count * 4];
+        if (cleanup_channels) {
+            unsigned channel = __builtin_ctz(cleanup_channels);
+            encode(packet, 0, 0xb0 | channel, cleanup_reset_controllers ? 121 : 120, 0);
+            if (cleanup_reset_controllers) {
+                cleanup_channels &= ~(1u << channel);
+            }
+            cleanup_reset_controllers = !cleanup_reset_controllers;
+        } else {
+            midi_message_t message;
+            if (xQueueReceive(transmit_queue, &message, 0) != pdTRUE) {
+                break;
+            }
+            encode(packet, 0, message.bytes[0], message.bytes[1], message.bytes[2]);
+        }
+        active_channels |= 1u << (packet[1] & 15);
+        ++count;
+    }
+    if (!count) {
+        return false;
+    }
+    in_flight_messages = count;
+    esp_err_t result = submit_output(count);
+    if (result != ESP_OK) {
+        atomic_fetch_add(&transmit_errors, count);
+        atomic_store(&panic_requested, true);
+        // Retry on the next USB event or timeout, with the queue reset.
+        ESP_LOGW(TAG, "Playback USB write: %s", esp_err_to_name(result));
+    }
+    return true;
+}
+
+static void update_pad(void)
+{
+    if (!launchkey_mkii || !output || output_pending || disconnected ||
+        wanted_pad == lit_pad) {
+        return;
+    }
+    // Clear the old pad first. Keep only the latest target while USB is busy.
+    encode(output->data_buffer, 1, 0x9F, lit_pad ? lit_pad : wanted_pad,
+           lit_pad ? 0 : PAD_GREEN);
+    in_flight_messages = 0;
+    esp_err_t result = submit_output(1);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "USB MIDI write submit: %s", esp_err_to_name(result));
+        wanted_pad = lit_pad;
+    }
+}
+
+static void received(usb_transfer_t *transfer)
+{
+    input_pending = false;
+    if (transfer->status != USB_TRANSFER_STATUS_COMPLETED) {
+        ESP_LOGW(TAG, "USB read ended with status %d", transfer->status);
+        return;
+    }
+
+    for (int offset = 0; offset + 4 <= transfer->actual_num_bytes; offset += 4) {
+        const uint8_t *packet = &transfer->data_buffer[offset];
+        ESP_LOGD(TAG, "USB-MIDI %02X %02X %02X %02X", packet[0], packet[1], packet[2], packet[3]);
+        midi_engine_input(packet, launchkey_mkii);
+        if (launchkey_mkii && packet[0] == 0x09 && packet[1] == 0x90 &&
+            packet[2] < 128 && packet[3] > 0 && packet[3] < 128) {
+            wanted_pad = PAD_FIRST + packet[2] % PAD_COUNT;
+        }
+    }
+    if (!disconnected) {
+        submit_input();
+    }
+}
+
+static esp_err_t start_midi(void)
+{
+    const usb_device_desc_t *identity;
+    ESP_RETURN_ON_ERROR(usb_host_get_device_descriptor(device, &identity),
+                        TAG, "read USB identity");
+    ESP_LOGI(TAG, "USB ID %04x:%04x", identity->idVendor, identity->idProduct);
+    launchkey_mkii = identity->idVendor == 0x1235 &&
+                     (identity->idProduct == 0x007c || identity->idProduct == 0x7c7a);
+    wanted_pad = PAD_FIRST;
+    lit_pad = 0;
+
+    const usb_config_desc_t *config;
+    ESP_RETURN_ON_ERROR(usb_host_get_active_config_descriptor(device, &config),
+                        TAG, "read USB configuration");
+
+    const uint8_t *bytes = (const uint8_t *)config;
+    int midi_interface = -1;
+    const uint8_t *in_desc = NULL;
+    const uint8_t *out_desc = NULL;
+    for (size_t offset = 0; offset + 2 <= config->wTotalLength;) {
+        const uint8_t *desc = bytes + offset;
+        unsigned length = desc[0];
+        if (length < 2 || offset + length > config->wTotalLength) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        if (desc[1] == 4 && length >= 9) {
+            ESP_LOGI(TAG, "Interface %u alt %u class %02X/%02X/%02X",
+                     desc[2], desc[3], desc[5], desc[6], desc[7]);
+        } else if (desc[1] == 5 && length >= 7) {
+            ESP_LOGI(TAG, "Endpoint 0x%02X attributes 0x%02X", desc[2], desc[3]);
+        }
+        // Audio class, MIDIStreaming subclass, default alternate setting.
+        if (desc[1] == 4 && length >= 9) {
+            if (in_desc) {
+                break;
+            }
+            midi_interface = desc[3] == 0 && desc[5] == 1 && desc[6] == 3
+                             && desc[7] == 0 ? desc[2] : -1;
+            out_desc = NULL;
+        }
+        // MIDIStreaming devices can expose bulk or interrupt endpoints.
+        if (midi_interface >= 0 && desc[1] == 5 && length >= 7 &&
+            ((desc[3] & 3) == 2 || (desc[3] & 3) == 3)) {
+            if (desc[2] & 0x80) {
+                if (!in_desc) {
+                    in_desc = desc;
+                }
+            } else if (!out_desc) {
+                out_desc = desc;
+            }
+        }
+        offset += length;
+    }
+    if (!in_desc) {
+        ESP_LOGW(TAG, "No USB-MIDI bulk or interrupt IN endpoint found");
+        return ESP_ERR_NOT_FOUND;
+    }
+    int packet_size = in_desc[4] | ((in_desc[5] & 7) << 8);
+    if (packet_size == 0) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    ESP_RETURN_ON_ERROR(usb_host_interface_claim(client, device, midi_interface, 0),
+                        TAG, "claim MIDI interface");
+    claimed_interface = midi_interface;
+    ESP_RETURN_ON_ERROR(usb_host_transfer_alloc(packet_size, 0, &input),
+                        TAG, "allocate MIDI read");
+    input->device_handle = device;
+    input->bEndpointAddress = in_desc[2];
+    input->callback = received;
+    input->num_bytes = packet_size;
+
+    max_packets = out_desc ? (out_desc[4] | ((out_desc[5] & 7) << 8)) / 4 : 0;
+    if (max_packets) {
+        esp_err_t result = usb_host_transfer_alloc(max_packets * 4, 0, &output);
+        if (result == ESP_OK) {
+            output->device_handle = device;
+            output->bEndpointAddress = out_desc[2];
+            output->callback = sent;
+            output->num_bytes = 4;
+            ESP_LOGI(TAG, "MIDI OUT ready on endpoint 0x%02X", out_desc[2]);
+            if (launchkey_mkii) {
+                ESP_LOGI(TAG, "Launchkey 49 MkII pad feedback on InControl");
+            }
+        } else {
+            ESP_LOGW(TAG, "Allocate MIDI write: %s", esp_err_to_name(result));
+        }
+    } else if (launchkey_mkii) {
+        ESP_LOGW(TAG, "No USB MIDI OUT endpoint for Launchkey pad feedback");
+    }
+    ESP_LOGI(TAG, "MIDI ready. Play a note or turn a knob.");
+    submit_input();
+    if (input_pending && output) {
+        xQueueReset(transmit_queue);
+        atomic_store(&panic_requested, false);
+        active_channels = cleanup_channels = 0;
+        cleanup_reset_controllers = false;
+        atomic_store(&transmit_available, true);
+    }
+    return input_pending ? ESP_OK : ESP_FAIL;
+}
+
+static void cancel_transfer(usb_transfer_t *transfer)
+{
+    usb_host_endpoint_halt(device, transfer->bEndpointAddress);
+    usb_host_endpoint_flush(device, transfer->bEndpointAddress);
+}
+
+static void device_event(const usb_host_client_event_msg_t *event, void *arg)
+{
+    (void)arg;
+    if (event->event == USB_HOST_CLIENT_EVENT_NEW_DEV && !device) {
+        uint8_t address = event->new_dev.address;
+        ESP_LOGI(TAG, "USB device enumerated at address %u", (unsigned)address);
+        esp_err_t result = usb_host_device_open(client, address, &device);
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "USB open: %s", esp_err_to_name(result));
+        } else if (start_midi() != ESP_OK) {
+            close_device();
+        }
+    } else if (event->event == USB_HOST_CLIENT_EVENT_DEV_GONE &&
+               event->dev_gone.dev_hdl == device) {
+        ESP_LOGI(TAG, "Keyboard disconnected");
+        disconnected = true;
+        atomic_store(&transmit_available, false);
+        midi_engine_disconnect();
+        if (input_pending) {
+            cancel_transfer(input);
+        }
+        if (output_pending) {
+            cancel_transfer(output);
+        }
+    }
+}
+
+static void host_events(void *arg)
+{
+    (void)arg;
+    while (true) {
+        ESP_ERROR_CHECK(usb_host_lib_handle_events(portMAX_DELAY, NULL));
+    }
+}
+
+void app_main(void)
+{
+    orbit_start();
+    const usb_host_config_t host_config = { .intr_flags = ESP_INTR_FLAG_LEVEL1 };
+    ESP_ERROR_CHECK(usb_host_install(&host_config));
+    const usb_host_client_config_t client_config = {
+        .max_num_event_msg = 8,
+        .async = { .client_event_callback = device_event },
+    };
+    ESP_ERROR_CHECK(usb_host_client_register(&client_config, &client));
+    transmit_queue = xQueueCreate(128, sizeof(midi_message_t));
+    ESP_ERROR_CHECK(transmit_queue ? ESP_OK : ESP_ERR_NO_MEM);
+    midi_ble_start();
+    midi_engine_start();
+    ESP_ERROR_CHECK(xTaskCreate(host_events, "usb_host", 4096, NULL, 5, NULL)
+                    == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_LOGI(TAG, "Waiting for USB keyboard on the OTG port");
+    while (true) {
+        esp_err_t result = usb_host_client_handle_events(client, pdMS_TO_TICKS(50));
+        if (result != ESP_ERR_TIMEOUT) {
+            ESP_ERROR_CHECK(result);
+        }
+        if (disconnected && !input_pending && !output_pending) {
+            close_device();
+        }
+        if (!send_playback()) {
+            update_pad();
+        }
+    }
+}

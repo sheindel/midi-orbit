@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111826">
+  <title>MIDI Orbit Audio</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 24px;
+           background: #0b1019; color: #eff5ff; font: 1rem/1.5 system-ui, sans-serif; }
+    main { width: min(100%, 680px); background: #111826; border: 1px solid #2a3953;
+           border-radius: 20px; padding: clamp(22px, 6vw, 36px); }
+    h1 { font-size: clamp(1.75rem, 8vw, 2.75rem); line-height: 1; margin: 0 0 20px; }
+    p { color: #bac9df; }
+    button { font: inherit; font-weight: 650; border-radius: 8px; border: 0;
+             background: #a4eecc; color: #09261c; padding: 12px 16px; cursor: pointer; }
+    button:disabled { opacity: .65; cursor: default; }
+    label { display: flex; align-items: center; gap: 16px; margin: 22px 0; }
+    input { accent-color: #a4eecc; min-width: 0; flex: 1; }
+    .tracks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 14px; }
+    .track { border: 1px solid #2a3953; border-radius: 12px; padding: 16px; }
+    .track h2 { margin: 0; font-size: 1.1rem; }
+    .track label { margin: 12px 0; }
+    summary { cursor: pointer; }
+    .track input[type="checkbox"] { flex: none; }
+    select { font: inherit; background: #18233a; color: inherit; border: 1px solid #435677; border-radius: 5px; }
+    .wheels { display: flex; flex-wrap: wrap; gap: 8px 22px; color: #bac9df; margin: 0 0 18px; }
+    output { display: block; color: #a4eecc; min-height: 2.5rem; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>MIDI Orbit Audio</h1>
+    <p id="status" role="status">Connect to the ESP32, then play the Launchkey.</p>
+    <button id="connect" type="button">Connect Bluetooth</button>
+    <label>Master volume <input id="volume" type="range" min="0" max="127" value="83"></label>
+    <div class="wheels">
+      <span>Pitch <strong id="pitch">0.00 st</strong></span>
+      <span>Modulation <strong id="modulation">0%</strong></span>
+    </div>
+    <div class="tracks" id="tracks"></div>
+    <template id="track-template">
+      <section class="track">
+        <h2></h2>
+        <label>Level <input data-control="level" type="range" min="0" max="127" value="105"></label>
+        <label>Filter <input data-control="filter" type="range" min="0" max="127" value="127"></label>
+        <label>Waveform
+          <select data-control="waveform">
+            <option value="triangle">Triangle</option>
+            <option value="sine">Sine</option>
+            <option value="sawtooth">Saw</option>
+            <option value="square">Square</option>
+          </select>
+        </label>
+        <details>
+          <summary>More sound controls</summary>
+          <label>Pan <input data-control="pan" type="range" min="0" max="127" value="64"></label>
+          <label>Attack <input data-control="attack" type="range" min="0" max="127" value="0"></label>
+          <label>Release <input data-control="release" type="range" min="0" max="127" value="14"></label>
+          <label>Resonance <input data-control="resonance" type="range" min="0" max="127" value="0"></label>
+          <label>Octave <input data-control="octave" type="range" min="-2" max="2" value="0"></label>
+        </details>
+        <label><input data-control="mute" type="checkbox"> Mute</label>
+        <output aria-label="Sounding notes">No notes playing</output>
+      </section>
+    </template>
+  </main>
+  <script type="module" src="./orbit-audio.js"></script>
+</body>
+</html>

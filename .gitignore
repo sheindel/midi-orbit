@@ -1,0 +1,8 @@
+/firmware/build/
+/firmware/sdkconfig
+/firmware/sdkconfig.old
+/firmware/managed_components/
+/.agents/
+/.aws/
+/.codex/
+__pycache__/

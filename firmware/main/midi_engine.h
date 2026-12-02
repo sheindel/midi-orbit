@@ -1,0 +1,19 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+void midi_engine_start(void);
+void midi_engine_input(const uint8_t packet[4], bool launchkey);
+void midi_engine_disconnect(void);
+bool midi_usb_enqueue(const uint8_t message[3]);
+bool midi_usb_available(void);
+void midi_usb_panic(void);
+typedef struct {
+    unsigned peak;
+    unsigned errors;
+    unsigned sent;
+    unsigned note_offs;
+} midi_usb_stats_t;
+
+midi_usb_stats_t midi_usb_metrics(bool reset);
