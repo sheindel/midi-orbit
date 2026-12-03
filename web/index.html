@@ -134,6 +134,20 @@
       <h3>InControl status</h3>
       <button type="button" id="incontrol-query" disabled>Read keyboard status</button>
       <p id="incontrol-status" role="status">Connect Bluetooth to read the keyboard’s InControl LEDs.</p>
+      <h3>Key lighting patterns</h3>
+      <form id="key-light-pattern">
+        <fieldset class="trace-toolbar" disabled>
+          <label>Pattern <select id="key-light-mode">
+            <option value="0">Octave trails</option>
+            <option value="1">Ripple</option>
+            <option value="2">Color wash</option>
+            <option value="3">Off</option>
+          </select></label>
+          <button type="submit">Set pattern</button>
+        </fieldset>
+      </form>
+      <p id="key-light-status" role="status">Connect Bluetooth to choose a lighting pattern.</p>
+      <p>Turn pad InControl off. Ripples travel outward from each key’s pad. Color wash lights the grid on each strike.</p>
       <h3>RGB pad lighting</h3>
       <p>Turn pad InControl off. Select a square or round pad on the diagram or from the list, then apply a color.</p>
       <form id="rgb-lighting">

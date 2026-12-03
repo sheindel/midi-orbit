@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <string.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -9,6 +10,7 @@
 #include "freertos/task.h"
 #include "usb/usb_host.h"
 #include "midi_engine.h"
+#include "light_pattern.h"
 #include "midi_ble.h"
 #include "midi_songs.h"
 #include "midi_stream.h"
@@ -24,15 +26,13 @@ static bool input_pending;
 static bool output_pending;
 static bool disconnected;
 static bool launchkey_mkii;
-static uint8_t wanted_pad;
-static uint8_t lit_pad;
 static uint8_t wanted_button;
 static uint8_t lit_button;
 static bool rgb_in_flight;
 static uint16_t custom_pads;
 static int64_t button_off_at;
 // The USB task owns the LED state. BLE posts the latest requested button here.
-enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE, INCONTROL_STATUS_NOTE = 11, RGB_REQUEST = 1u << 24 };
+enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE, INCONTROL_STATUS_NOTE = 11, RGB_REQUEST = 1u << 24, PATTERN_REQUEST = 1u << 25 };
 static atomic_uint led_test_request;
 static QueueHandle_t transmit_queue;
 static atomic_bool transmit_available;
@@ -52,7 +52,46 @@ typedef struct {
 } midi_message_t;
 
 // Launchkey MkII: InControl is USB cable 1, and channel 16 gives solid LEDs.
-enum { PAD_FIRST = 36, PAD_COUNT = 16, PAD_GREEN = 64 };
+enum { PAD_FIRST = 36, PAD_COUNT = 16, PAD_GREEN = 64, KEY_TRAIL_US = 180000 };
+// Physical pad order, left to right on the top row and then the bottom row.
+static const uint8_t pad_notes[PAD_COUNT] = {
+    40, 41, 42, 43, 48, 49, 50, 51, 36, 37, 38, 39, 44, 45, 46, 47
+};
+static uint8_t held_keys[128];
+static light_mode_t light_mode;
+static light_pattern_t light_pattern;
+static struct {
+    light_color_t color;
+    uint8_t sent_color;
+    int64_t accent_until;
+    int64_t off_at;
+} key_lights[PAD_COUNT];
+
+static void update_key_light(unsigned note, uint8_t velocity)
+{
+    held_keys[note] = velocity;
+    unsigned position = (note + PAD_COUNT - PAD_FIRST % PAD_COUNT) % PAD_COUNT;
+    unsigned pad = pad_notes[position] - PAD_FIRST;
+    int64_t now = esp_timer_get_time();
+    if (velocity) {
+        light_pattern_hit(&light_pattern, position, note, velocity, now);
+        key_lights[pad].color = light_octave_color(note);
+        key_lights[pad].accent_until = velocity >= 110 ? now + 65000 : 0;
+        key_lights[pad].off_at = 0;
+        return;
+    }
+    // Multiple octaves can share a pad. Keep it lit while any mapped key is held.
+    for (unsigned key = note % PAD_COUNT; key < sizeof(held_keys); key += PAD_COUNT) {
+        if (held_keys[key]) {
+            key_lights[pad].color = light_octave_color(key);
+            key_lights[pad].off_at = 0;
+            return;
+        }
+    }
+    if (key_lights[pad].color && !key_lights[pad].off_at) {
+        key_lights[pad].off_at = now + KEY_TRAIL_US;
+    }
+}
 
 static void close_device(void)
 {
@@ -95,9 +134,6 @@ static void sent(usb_transfer_t *transfer)
             if (in_flight_messages) {
                 atomic_fetch_add(&transmit_errors, in_flight_messages);
                 atomic_store(&panic_requested, true);
-            } else if (!rgb && transfer->data_buffer[1] == 0x9f &&
-                       transfer->data_buffer[2] != INCONTROL_STATUS_NOTE) {
-                wanted_pad = lit_pad;
             }
         }
         return;
@@ -110,8 +146,6 @@ static void sent(usb_transfer_t *transfer)
         uint8_t number = packet[2];
         if (number >= PAD_FIRST && number < PAD_FIRST + PAD_COUNT) {
             custom_pads |= 1u << (number - PAD_FIRST);
-            if (lit_pad == number) lit_pad = 0;
-            if (wanted_pad == number) wanted_pad = 0;
         } else {
             if (lit_button == number) lit_button = 0;
             if (wanted_button == number) wanted_button = 0;
@@ -119,7 +153,12 @@ static void sent(usb_transfer_t *transfer)
     } else if (packet[0] == 0x1b) {
         lit_button = packet[3] ? packet[2] : 0;
     } else if (packet[0] >> 4) {
-        if (packet[2] != INCONTROL_STATUS_NOTE) lit_pad = packet[3] ? packet[2] : 0;
+        for (int offset = 0; offset < transfer->actual_num_bytes; offset += 4) {
+            const uint8_t *event = packet + offset;
+            if (event[2] >= PAD_FIRST && event[2] < PAD_FIRST + PAD_COUNT) {
+                key_lights[event[2] - PAD_FIRST].sent_color = event[3];
+            }
+        }
     } else {
         unsigned note_offs = 0;
         for (unsigned i = 0; i < in_flight_messages; ++i, packet += 4) {
@@ -191,6 +230,11 @@ bool midi_usb_rgb(uint8_t number, uint8_t effect, uint8_t color, uint8_t base)
         return false;
     }
     return request_led(RGB_REQUEST | number | (effect << 7) | (color << 9) | (base << 16));
+}
+
+bool midi_usb_light_mode(uint8_t mode)
+{
+    return mode < LIGHT_MODE_COUNT && request_led(PATTERN_REQUEST | mode);
 }
 
 void midi_usb_panic(void)
@@ -294,6 +338,11 @@ static bool update_test_led(void)
     if (request != LED_TEST_IDLE) {
         request = atomic_exchange(&led_test_request, LED_TEST_IDLE);
         if (request & RGB_REQUEST) return send_rgb(request);
+        if (request & PATTERN_REQUEST) {
+            light_mode = request & 127;
+            light_pattern = (light_pattern_t) { 0 };
+            return false;
+        }
         if (request == INCONTROL_STATUS_NOTE) {
             encode(output->data_buffer, 1, 0x9f, INCONTROL_STATUS_NOTE, 0);
             in_flight_messages = 0;
@@ -321,21 +370,34 @@ static bool update_test_led(void)
     return result == ESP_OK;
 }
 
-static void update_pad(void)
+static void send_key_lights(void)
 {
-    if (!launchkey_mkii || !output || output_pending || disconnected ||
-        wanted_pad == lit_pad) {
-        return;
+    if (!launchkey_mkii || !output || output_pending || disconnected) return;
+
+    int64_t now = esp_timer_get_time();
+    const uint8_t palette[] = { 0, 5, PAD_GREEN, 45, 3 };
+    unsigned count = 0;
+    for (unsigned position = 0; position < PAD_COUNT && count < max_packets; ++position) {
+        unsigned pad = pad_notes[position] - PAD_FIRST;
+        if (custom_pads & (1u << pad)) continue;
+        if (key_lights[pad].off_at && now >= key_lights[pad].off_at) {
+            key_lights[pad].off_at = 0;
+            key_lights[pad].color = LIGHT_OFF;
+        }
+        light_color_t color = light_pattern_pixel(&light_pattern, light_mode, position, now);
+        if (light_mode == LIGHT_OCTAVES) {
+            color = now < key_lights[pad].accent_until ? LIGHT_WHITE : key_lights[pad].color;
+        }
+        uint8_t value = palette[color];
+        if (value == key_lights[pad].sent_color) continue;
+        encode(output->data_buffer + count * 4, 1, 0x9f, pad_notes[position], value);
+        ++count;
     }
-    // Clear the old pad first. Keep only the latest target while USB is busy.
-    encode(output->data_buffer, 1, 0x9F, lit_pad ? lit_pad : wanted_pad,
-           lit_pad ? 0 : PAD_GREEN);
+    if (!count) return;
+
     in_flight_messages = 0;
-    esp_err_t result = submit_output(1);
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "USB MIDI write submit: %s", esp_err_to_name(result));
-        wanted_pad = lit_pad;
-    }
+    esp_err_t result = submit_output(count);
+    if (result != ESP_OK) ESP_LOGW(TAG, "Key lighting write: %s", esp_err_to_name(result));
 }
 
 static void received(usb_transfer_t *transfer)
@@ -351,10 +413,10 @@ static void received(usb_transfer_t *transfer)
         ESP_LOGD(TAG, "USB-MIDI %02X %02X %02X %02X", packet[0], packet[1], packet[2], packet[3]);
         midi_ble_trace(false, packet);
         midi_engine_input(packet, launchkey_mkii);
-        if (launchkey_mkii && packet[0] == 0x09 && packet[1] == 0x90 &&
-            packet[2] < 128 && packet[3] > 0 && packet[3] < 128) {
-            unsigned pad = packet[2] % PAD_COUNT;
-            wanted_pad = custom_pads & (1u << pad) ? 0 : PAD_FIRST + pad;
+        bool note_on = packet[0] == 0x09 && packet[1] == 0x90;
+        bool note_off = packet[0] == 0x08 && packet[1] == 0x80;
+        if (launchkey_mkii && (note_on || note_off) && packet[2] < 128 && packet[3] < 128) {
+            update_key_light(packet[2], note_on ? packet[3] : 0);
         }
     }
     if (!disconnected) {
@@ -370,8 +432,9 @@ static esp_err_t start_midi(void)
     ESP_LOGI(TAG, "USB ID %04x:%04x", identity->idVendor, identity->idProduct);
     launchkey_mkii = identity->idVendor == 0x1235 &&
                      (identity->idProduct == 0x007c || identity->idProduct == 0x7c7a);
-    wanted_pad = PAD_FIRST;
-    lit_pad = 0;
+    memset(held_keys, 0, sizeof(held_keys));
+    memset(key_lights, 0, sizeof(key_lights));
+    light_pattern = (light_pattern_t) { 0 };
     custom_pads = 0;
     wanted_button = lit_button = 0;
 
@@ -528,7 +591,7 @@ void app_main(void)
                     == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_LOGI(TAG, "Waiting for USB keyboard on the OTG port");
     while (true) {
-        esp_err_t result = usb_host_client_handle_events(client, pdMS_TO_TICKS(50));
+        esp_err_t result = usb_host_client_handle_events(client, pdMS_TO_TICKS(20));
         if (result != ESP_ERR_TIMEOUT) {
             ESP_ERROR_CHECK(result);
         }
@@ -536,7 +599,7 @@ void app_main(void)
             close_device();
         }
         if (!update_test_led() && !send_playback()) {
-            update_pad();
+            send_key_lights();
         }
     }
 }

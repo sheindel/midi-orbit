@@ -203,6 +203,33 @@ export function createDebugger() {
         }
     });
 
+    const patternForm = requiredElement("#key-light-pattern", HTMLFormElement);
+    const patternFields = requiredElement("#key-light-pattern fieldset", HTMLFieldSetElement);
+    const patternMode = requiredElement("#key-light-mode", HTMLSelectElement);
+    const patternStatus = requiredElement("#key-light-status", HTMLElement);
+    let setPattern: ((mode: number) => Promise<void>) | undefined;
+
+    patternForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const target = setPattern;
+        if (!target || patternFields.disabled) return;
+        if (padsInControl && patternMode.value !== "3") {
+            patternStatus.textContent = "Turn pad InControl off and read the keyboard status again.";
+            return;
+        }
+        const name = patternMode.selectedOptions[0].text;
+        patternFields.disabled = true;
+        try {
+            await target(Number(patternMode.value));
+            if (target === setPattern) patternStatus.textContent = name === "Off"
+                ? "Key lighting off." : name + " selected. Play the keys to try it.";
+        } catch (error) {
+            if (target === setPattern) patternStatus.textContent = error instanceof Error ? error.message : "Could not set the pattern.";
+        } finally {
+            if (target === setPattern) patternFields.disabled = false;
+        }
+    });
+
     function setLedButtonsEnabled(enabled: boolean) {
         for (const button of ledButtons) button.disabled = !enabled;
     }
@@ -396,7 +423,16 @@ export function createDebugger() {
             ledStatus.textContent = test ? "Choose a button to test."
                 : "The board did not report LED test support. Check the firmware and reconnect.";
         },
+        setLightPatternControl(control?: (mode: number) => Promise<void>) {
+            setPattern = control;
+            patternFields.disabled = !control;
+            patternStatus.textContent = control ? "Choose a pattern to try."
+                : "Update the ESP32 firmware to select lighting patterns.";
+        },
         disconnect() {
+            setPattern = undefined;
+            patternFields.disabled = true;
+            patternStatus.textContent = "Connect Bluetooth to choose a lighting pattern.";
             connection = undefined;
             ledTest = undefined;
             rgbSupported = padsInControl = false;

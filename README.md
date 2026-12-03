@@ -70,12 +70,21 @@ The LCD initialization and RGB pin mapping follow the [Waveshare board example](
 
 ### Launchkey 49 MkII pad feedback
 
-With the pad InControl button off, connect the Launchkey to the ESP32's
-native USB port. The bottom-left RGB pad should light green. Play successive
-piano keys on MIDI channel 1 to move the light across the pads. The last
-selected pad stays lit when you release the key.
+With pad InControl off, play the piano keys on MIDI channel 1. Successive
+keys step through the RGB pads in physical row order. Chords can light
+multiple pads, octave groups use blue, green, and red, and hard strikes
+accent briefly in white. Each pad stays lit while a mapped key is held and leaves
+a short trail on release. The effect runs on the ESP32, including with
+the browser closed.
 
-Look for `MIDI OUT ready` in the UART log. The initial pad command
+In **Keyboard → Key lighting patterns**, select **Octave trails**, **Ripple**,
+**Color wash**, or **Off**, then click **Set pattern**. Ripple sends a wave
+away from each struck key’s pad and can overlap several strikes. Color wash
+lights the pad grid in the latest note’s octave color. Both use a brief
+white accent for hard strikes. Pads assigned manually stay reserved until
+the keyboard reconnects.
+
+Look for `MIDI OUT ready` in the UART log. A green pad command such as
 `19 9F 24 40` sends note 36 with palette value 64 on MIDI channel 16 over
 USB cable 1 (the second USB MIDI port, InControl). Palette value zero
 turns the previous pad off. [Novation's MkII programmer's reference](https://fael-downloads-prod.focusrite.com/customer/prod/s3fs-public/novation/downloads/10535/launchkey-mk2-programmers-reference-guide.pdf)
@@ -160,9 +169,8 @@ these Basic mode mappings:
 The three InControl buttons select the control mode for the pads, faders,
 and knobs. The two round buttons next to the RGB pads are distinct from the
 Track and transport buttons. The 16 square pads and both round buttons
-have documented LED commands. MIDI Orbit currently uses the square pads
-for its green key indicator. Track Left and Right, the round buttons,
-Rewind, Fast Forward, and Record are available for future mappings.
+have documented LED commands. MIDI Orbit uses the square pads for
+key-reactive lighting and exposes both round LEDs in the browser.
 [Launchkey MkII programmer's reference](https://fael-downloads-prod.focusrite.com/customer/prod/s3fs-public/novation/downloads/10535/launchkey-mk2-programmers-reference-guide.pdf)
 
 Refresh the page and reconnect after flashing. The browser releases its

@@ -36,7 +36,7 @@ main:has(.views a[aria-current]:not([href="#mixer"])) { width: min(100%, 1050px)
 .key[data-active="both"] { background: linear-gradient(135deg, #a4eecc 50%, #b9a9ff 50%); }
 .trace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .trace-toolbar label { margin: 0; }
-#rgb-lighting fieldset { border: 0; padding: 0; margin: 0; }
+#rgb-lighting fieldset, #key-light-pattern fieldset { border: 0; padding: 0; margin: 0; }
 #rgb-lighting [hidden] { display: none; }
 button[aria-pressed="true"].pad, .surface-button[aria-pressed="true"] { border: 2px solid #fff; }
 .trace-toolbar button { padding: 6px 12px; }
