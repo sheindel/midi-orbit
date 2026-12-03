@@ -30,7 +30,7 @@ static uint8_t wanted_button;
 static uint8_t lit_button;
 static int64_t button_off_at;
 // The USB task owns the LED state. BLE posts the latest requested button here.
-enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE };
+enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE, INCONTROL_STATUS_NOTE = 11 };
 static atomic_uint led_test_request;
 static QueueHandle_t transmit_queue;
 static atomic_bool transmit_available;
@@ -91,7 +91,8 @@ static void sent(usb_transfer_t *transfer)
             if (in_flight_messages) {
                 atomic_fetch_add(&transmit_errors, in_flight_messages);
                 atomic_store(&panic_requested, true);
-            } else if (transfer->data_buffer[1] == 0x9f) {
+            } else if (transfer->data_buffer[1] == 0x9f &&
+                       transfer->data_buffer[2] != INCONTROL_STATUS_NOTE) {
                 wanted_pad = lit_pad;
             }
         }
@@ -104,7 +105,7 @@ static void sent(usb_transfer_t *transfer)
     if (packet[0] == 0x1b) {
         lit_button = packet[3] ? packet[2] : 0;
     } else if (packet[0] >> 4) {
-        lit_pad = packet[3] ? packet[2] : 0;
+        if (packet[2] != INCONTROL_STATUS_NOTE) lit_pad = packet[3] ? packet[2] : 0;
     } else {
         unsigned note_offs = 0;
         for (unsigned i = 0; i < in_flight_messages; ++i, packet += 4) {
@@ -154,7 +155,7 @@ bool midi_usb_enqueue(const uint8_t message[3])
 
 bool midi_usb_test_led(uint8_t button)
 {
-    if (button != 59 && button != 104 && button != 105) {
+    if (button != 59 && button != 104 && button != 105 && button != INCONTROL_STATUS_NOTE) {
         return false;
     }
     unsigned pending = atomic_load(&led_test_request);
@@ -240,15 +241,23 @@ static bool update_test_led(void)
     if (request == LED_TEST_UNAVAILABLE) {
         return false;
     }
+    if (output_pending) return false;
     if (request != LED_TEST_IDLE) {
-        // Preserve any command posted just after this exchange for the next loop.
-        wanted_button = atomic_exchange(&led_test_request, LED_TEST_IDLE);
+        request = atomic_exchange(&led_test_request, LED_TEST_IDLE);
+        if (request == INCONTROL_STATUS_NOTE) {
+            encode(output->data_buffer, 1, 0x9f, INCONTROL_STATUS_NOTE, 0);
+            in_flight_messages = 0;
+            esp_err_t result = submit_output(1);
+            if (result != ESP_OK) ESP_LOGW(TAG, "InControl status write: %s", esp_err_to_name(result));
+            return result == ESP_OK;
+        }
+        wanted_button = request;
         button_off_at = esp_timer_get_time() + 2000000;
     }
     if (esp_timer_get_time() >= button_off_at) {
         wanted_button = 0;
     }
-    if (output_pending || wanted_button == lit_button) {
+    if (wanted_button == lit_button) {
         return false;
     }
     uint8_t button = lit_button ? lit_button : wanted_button;

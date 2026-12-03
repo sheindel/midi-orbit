@@ -211,6 +211,11 @@ The **Keyboard** view shows which of the 49 keys are sounding on each track.
 It also follows transmitted fader, knob, and wheel positions. Pad and button
 activity reflects USB events received while the debugger is open.
 
+In **Keyboard → InControl status**, select **Read keyboard status** to
+query the Launchkey. The reply reports the pad, knob, and fader InControl
+LEDs and the Mute/Solo LED. **Raw MIDI** also shows the outgoing query
+(`19 9F 0B 00`) and any response.
+
 In **Keyboard → Button LED test**, turn off the pad and fader InControl
 buttons and select **Upper round**, **Lower round**, or **Mute/Solo**.
 The ESP32 sends a two-second pulse to the selected LED. Check the physical

@@ -89,7 +89,8 @@ export function createDebugger() {
         knob.title = "Knob " + (index + 1);
         knobs.push(knob);
     }
-    for (const note of [...Array.from({length: 8}, (_, i) => 44 + i), ...Array.from({length: 8}, (_, i) => 36 + i)]) {
+    const padNotes = [40, 41, 42, 43, 48, 49, 50, 51, 36, 37, 38, 39, 44, 45, 46, 47];
+    for (const note of padNotes) {
         const pad = add(requiredElement("#pads", HTMLElement), "span", "pad");
         pad.title = "Pad note " + note;
         pads.set(note, pad);
@@ -117,6 +118,11 @@ export function createDebugger() {
     let listening = false;
     let subscription = Promise.resolve();
 
+    const queryButton = requiredElement("#incontrol-query", HTMLButtonElement);
+    const queryStatus = requiredElement("#incontrol-status", HTMLElement);
+    const inControlStatusNote = 11;
+    let queryTimeout: ReturnType<typeof setTimeout> | undefined;
+
     const ledStatus = requiredElement("#led-test-status", HTMLElement);
     const ledButtons = [...document.querySelectorAll<HTMLButtonElement>("#led-test button")];
     let ledTest: ((button: number) => Promise<void>) | undefined;
@@ -142,6 +148,36 @@ export function createDebugger() {
         });
     }
 
+    function finishQuery(message: string) {
+        clearTimeout(queryTimeout);
+        queryTimeout = undefined;
+        queryButton.disabled = !ledTest || !characteristic;
+        queryStatus.textContent = message;
+    }
+
+    queryButton.addEventListener("click", async () => {
+        const target = ledTest;
+        if (!target || !characteristic || queryTimeout !== undefined) return;
+        queryButton.disabled = true;
+        queryStatus.textContent = "Waiting for the keyboard’s reply…";
+        try {
+            await setSubscription();
+            if (target !== ledTest) return;
+            if (!listening) {
+                finishQuery("Could not start Raw MIDI capture. Reconnect Bluetooth and try again.");
+                return;
+            }
+            queryTimeout = setTimeout(() => finishQuery("The keyboard did not reply. Check Raw MIDI for the outgoing query."), 2500);
+            await target(inControlStatusNote);
+        } catch (error) {
+            if (target === ledTest) finishQuery(error instanceof Error ? error.message : "Status query failed.");
+        }
+    });
+
+    function isStatusPacket([header, status, number]: UsbMidiPacket) {
+        return header === 0x19 && status === 0x9f && number === inControlStatusNote;
+    }
+
     function renderTrace() {
         if (pendingRender) return;
         pendingRender = true;
@@ -165,6 +201,10 @@ export function createDebugger() {
     function packetActivity(output: boolean, packet: UsbMidiPacket) {
         const [header, status, number, value] = packet;
         const kind = status >> 4;
+        if (!output && isStatusPacket(packet) && value < 16) {
+            const labels = ["Mute/Solo", "Faders", "Knobs", "Pads"];
+            finishQuery(labels.map((label, bit) => label + " " + (value & (1 << bit) ? "on" : "off")).join(" · "));
+        }
         if (output && (header >> 4) === 1 && status === 0x9f) {
             pads.get(number)?.toggleAttribute("data-lit", Boolean(value));
         } else if (output && (header >> 4) === 1 && status === 0xbf) {
@@ -189,7 +229,7 @@ export function createDebugger() {
                 data.getUint8(offset + 8), data.getUint8(offset + 9),
             ];
             packetActivity(output, packet);
-            if (view !== "raw-midi" || paused) continue;
+            if (paused || (view !== "raw-midi" && !isStatusPacket(packet))) continue;
             records.push({
                 direction: output ? "out" : "in",
                 time: (data.getUint32(offset + 2, true) / 1000).toFixed(3),
@@ -269,12 +309,15 @@ export function createDebugger() {
         setLedTest(test?: (button: number) => Promise<void>) {
             ledTest = test;
             setLedButtonsEnabled(Boolean(test));
+            finishQuery(test && characteristic ? "Read the mode and Mute/Solo LEDs from the keyboard."
+                : "InControl status requires the updated firmware and Raw MIDI capture.");
             ledStatus.textContent = test ? "Choose a button to test."
                 : "The board did not report LED test support. Check the firmware and reconnect.";
         },
         disconnect() {
             connection = undefined;
             ledTest = undefined;
+            finishQuery("Connect Bluetooth to read the keyboard’s InControl LEDs.");
             setLedButtonsEnabled(false);
             ledStatus.textContent = "Connect Bluetooth to test the LEDs.";
             characteristic?.removeEventListener("characteristicvaluechanged", receive);
