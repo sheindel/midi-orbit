@@ -154,6 +154,9 @@ export function createDebugger() {
         [5, "Red", "#ff4545"], [64, "Green", "#4fda64"],
         [45, "Blue", "#4f86ff"], [3, "White", "#ffffff"],
     ] as const;
+    const dimColors: Partial<Record<number, string>> = {
+        6: "#822727", 22: "#207d3c", 23: "#143c26", 46: "#234a95", 47: "#202f5d",
+    };
     for (const [index, [number, element]] of [...rgbTargets].entries()) {
         const label = index < 16 ? element.title : element.getAttribute("aria-label")!;
         add(rgbTarget, "option", "", label).value = String(number);
@@ -221,8 +224,11 @@ export function createDebugger() {
         patternFields.disabled = true;
         try {
             await target(Number(patternMode.value));
-            if (target === setPattern) patternStatus.textContent = name === "Off"
-                ? "Key lighting off." : name + " selected. Play the keys to try it.";
+            if (target === setPattern) {
+                patternStatus.textContent = name === "Off" ? "Key lighting off."
+                    : name === "Step sequencer" ? "Step sequencer running. Tap the physical pads to program the loop."
+                    : name + " selected. Play the keys to try it.";
+            }
         } catch (error) {
             if (target === setPattern) patternStatus.textContent = error instanceof Error ? error.message : "Could not set the pattern.";
         } finally {
@@ -311,7 +317,7 @@ export function createDebugger() {
         if (output && (header >> 4) === 1 && [0x9f, 0x91, 0x92, 0xbf, 0xb1, 0xb2].includes(status)) {
             const element = kind === 9 ? pads.get(number) : buttons.get(number);
             element?.toggleAttribute("data-lit", Boolean(value));
-            const color = ledPalette.find(entry => entry[0] === value)?.[2];
+            const color = ledPalette.find(entry => entry[0] === value)?.[2] ?? dimColors[value];
             if (color) element?.style.setProperty("--led-color", color);
             else element?.style.removeProperty("--led-color");
         } else if (!output && kind === 11) {
@@ -423,7 +429,9 @@ export function createDebugger() {
             ledStatus.textContent = test ? "Choose a button to test."
                 : "The board did not report LED test support. Check the firmware and reconnect.";
         },
-        setLightPatternControl(control?: (mode: number) => Promise<void>) {
+        setLightPatternControl(control: ((mode: number) => Promise<void>) | undefined, morePatterns: boolean) {
+            for (const option of patternMode.options) option.disabled = Number(option.value) >= 4 && !morePatterns;
+            if (patternMode.selectedOptions[0]?.disabled) patternMode.value = "0";
             setPattern = control;
             patternFields.disabled = !control;
             patternStatus.textContent = control ? "Choose a pattern to try."

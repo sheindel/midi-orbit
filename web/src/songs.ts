@@ -14,6 +14,7 @@ interface BoardStatus {
     ledTest: boolean;
     rgb: boolean;
     patterns: boolean;
+    morePatterns: boolean;
     truncated: boolean;
     count: number;
     duration: number;
@@ -49,7 +50,7 @@ export function createSongs() {
         const flags = data.getUint8(1);
         state = {
             recording: Boolean(flags & 1),
-            ledTest: Boolean(flags & 4), rgb: Boolean(flags & 8), patterns: Boolean(flags & 16), truncated: Boolean(flags & 2),
+            ledTest: Boolean(flags & 4), rgb: Boolean(flags & 8), patterns: Boolean(flags & 16), morePatterns: Boolean(flags & 32), truncated: Boolean(flags & 2),
             count: data.getUint16(2, true), duration: data.getUint32(4, true),
             uploaded: data.getUint16(8, true), lateness: data.getUint32(10, true), generation: data.getUint16(14, true),
         };
@@ -207,7 +208,8 @@ export function createSongs() {
                 status.textContent = "Song transfer requires the updated MIDI Orbit firmware.";
             }
             controls();
-            return { ledTest: state?.ledTest === true, rgb: state?.rgb === true, patterns: state?.patterns === true };
+            return { ledTest: state?.ledTest === true, rgb: state?.rgb === true, patterns: state?.patterns === true,
+                morePatterns: state?.morePatterns === true };
         },
         testLed(button: number, rgb?: readonly [number, number, number]) {
             if (rgb && !state?.rgb) throw new Error("Update the ESP32 firmware to use RGB controls.");

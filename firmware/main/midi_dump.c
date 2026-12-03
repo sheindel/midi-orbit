@@ -73,8 +73,8 @@ static void update_key_light(unsigned note, uint8_t velocity)
     unsigned position = (note + PAD_COUNT - PAD_FIRST % PAD_COUNT) % PAD_COUNT;
     unsigned pad = pad_notes[position] - PAD_FIRST;
     int64_t now = esp_timer_get_time();
+    light_pattern_key(&light_pattern, position, note, velocity, now);
     if (velocity) {
-        light_pattern_hit(&light_pattern, position, note, velocity, now);
         key_lights[pad].color = light_octave_color(note);
         key_lights[pad].accent_until = velocity >= 110 ? now + 65000 : 0;
         key_lights[pad].off_at = 0;
@@ -340,7 +340,8 @@ static bool update_test_led(void)
         if (request & RGB_REQUEST) return send_rgb(request);
         if (request & PATTERN_REQUEST) {
             light_mode = request & 127;
-            light_pattern = (light_pattern_t) { 0 };
+            memset(&light_pattern, 0, sizeof(light_pattern));
+            light_pattern.sequence_start = esp_timer_get_time();
             return false;
         }
         if (request == INCONTROL_STATUS_NOTE) {
@@ -375,7 +376,7 @@ static void send_key_lights(void)
     if (!launchkey_mkii || !output || output_pending || disconnected) return;
 
     int64_t now = esp_timer_get_time();
-    const uint8_t palette[] = { 0, 5, PAD_GREEN, 45, 3 };
+    const uint8_t palette[] = { 0, 5, PAD_GREEN, 45, 3, 6, 22, 46, 6, 23, 47 };
     unsigned count = 0;
     for (unsigned position = 0; position < PAD_COUNT && count < max_packets; ++position) {
         unsigned pad = pad_notes[position] - PAD_FIRST;
@@ -384,7 +385,7 @@ static void send_key_lights(void)
             key_lights[pad].off_at = 0;
             key_lights[pad].color = LIGHT_OFF;
         }
-        light_color_t color = light_pattern_pixel(&light_pattern, light_mode, position, now);
+        light_color_t color = light_pattern_pixel(&light_pattern, light_mode, position, PAD_COUNT, now);
         if (light_mode == LIGHT_OCTAVES) {
             color = now < key_lights[pad].accent_until ? LIGHT_WHITE : key_lights[pad].color;
         }
@@ -413,6 +414,15 @@ static void received(usb_transfer_t *transfer)
         ESP_LOGD(TAG, "USB-MIDI %02X %02X %02X %02X", packet[0], packet[1], packet[2], packet[3]);
         midi_ble_trace(false, packet);
         midi_engine_input(packet, launchkey_mkii);
+        if (launchkey_mkii && light_mode == LIGHT_SEQUENCER &&
+            packet[0] == 0x09 && packet[1] == 0x99 && packet[3] > 0 && packet[3] < 128) {
+            for (unsigned step = 0; step < PAD_COUNT; ++step) {
+                if (packet[2] == pad_notes[step]) {
+                    light_pattern_toggle_step(&light_pattern, step);
+                    break;
+                }
+            }
+        }
         bool note_on = packet[0] == 0x09 && packet[1] == 0x90;
         bool note_off = packet[0] == 0x08 && packet[1] == 0x80;
         if (launchkey_mkii && (note_on || note_off) && packet[2] < 128 && packet[3] < 128) {
@@ -434,7 +444,7 @@ static esp_err_t start_midi(void)
                      (identity->idProduct == 0x007c || identity->idProduct == 0x7c7a);
     memset(held_keys, 0, sizeof(held_keys));
     memset(key_lights, 0, sizeof(key_lights));
-    light_pattern = (light_pattern_t) { 0 };
+    memset(&light_pattern, 0, sizeof(light_pattern));
     custom_pads = 0;
     wanted_button = lit_button = 0;
 

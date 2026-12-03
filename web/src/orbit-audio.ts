@@ -322,7 +322,7 @@ button.addEventListener("click", async () => {
         await songStream.connect(service);
         if (!server.connected) throw new Error("Bluetooth disconnected.");
         midiDebugger.setLedTest(lighting.ledTest ? (button, rgb) => songs.testLed(button, rgb) : undefined, lighting.rgb);
-        midiDebugger.setLightPatternControl(lighting.patterns ? mode => songs.setLightPattern(mode) : undefined);
+        midiDebugger.setLightPatternControl(lighting.patterns ? mode => songs.setLightPattern(mode) : undefined, lighting.morePatterns);
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {

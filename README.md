@@ -77,11 +77,15 @@ accent briefly in white. Each pad stays lit while a mapped key is held and leave
 a short trail on release. The effect runs on the ESP32, including with
 the browser closed.
 
-In **Keyboard → Key lighting patterns**, select **Octave trails**, **Ripple**,
-**Color wash**, or **Off**, then click **Set pattern**. Ripple sends a wave
-away from each struck key’s pad and can overlap several strikes. Color wash
-lights the pad grid in the latest note’s octave color. Both use a brief
-white accent for hard strikes. Pads assigned manually stay reserved until
+In **Keyboard → Key lighting patterns**, choose an effect and click **Set
+pattern**. Ripple sends overlapping waves away from struck keys, and Color
+wash lights the pad grid in the latest note’s octave color. Chord bloom
+grows colored regions around held notes. Velocity comets travel faster
+and farther on harder strikes. Bass and treble sends blue and red waves
+from opposite edges, with white where they meet. Note ghosts fade through
+dimmer shades after release. Step sequencer scans the 16 pads at 120 BPM
+with two steps per beat. Tap physical pads to toggle steps, or set the
+pattern again to clear them. Pads assigned manually stay reserved until
 the keyboard reconnects.
 
 Look for `MIDI OUT ready` in the UART log. A green pad command such as
