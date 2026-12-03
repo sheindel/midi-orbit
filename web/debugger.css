@@ -22,11 +22,12 @@ main:has(.views a[aria-current]:not([href="#mixer"])) { width: min(100%, 1050px)
 .dial::before { content: ""; display: block; width: 2px; height: 5px; margin: auto; background: #b5c5dc; }
 .wheel { display: grid; grid-template-columns: 25px 1fr; align-items: center; gap: 4px; }
 .wheel span { height: 10px; border-radius: 3px; background: linear-gradient(90deg, #a4eecc var(--level, 0%), #0a111b 0); }
-.pad { aspect-ratio: 1.18; border-radius: 4px; background: #c5ccd5; border: 1px solid #737f8d; }
-.pad[data-lit] { background: #a4eecc; box-shadow: 0 0 8px #a4eecc; }
+.pad { padding: 0; aspect-ratio: 1.18; border-radius: 4px; background: #c5ccd5; border: 1px solid #737f8d; }
+.pad[data-lit] { background: var(--led-color, #a4eecc); box-shadow: 0 0 8px var(--led-color, #a4eecc); }
 .surface-button { border: 1px solid #5b6c80; border-radius: 4px; background: #111826; padding: 1px 2px; }
 .surface-button[data-lit], .surface-button[data-pressed], .pad[data-pressed] { background: #a4eecc; color: #09261c; }
-.surface-button[data-pressed] { outline: 2px solid #e8edf4; }
+.surface-button[data-lit] { background: var(--led-color, #a4eecc); }
+.pad[data-pressed], .surface-button[data-pressed] { outline: 2px solid #e8edf4; }
 .keys { height: 116px; display: flex; position: relative; }
 .key { border: 1px solid #394252; border-radius: 0 0 3px 3px; background: #e8edf4; flex: 1; }
 .key.black { position: absolute; top: 0; left: var(--position); transform: translateX(-50%); width: 2.05%; height: 63%; z-index: 1; background: #141923; }
@@ -35,6 +36,9 @@ main:has(.views a[aria-current]:not([href="#mixer"])) { width: min(100%, 1050px)
 .key[data-active="both"] { background: linear-gradient(135deg, #a4eecc 50%, #b9a9ff 50%); }
 .trace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .trace-toolbar label { margin: 0; }
+#rgb-lighting fieldset { border: 0; padding: 0; margin: 0; }
+#rgb-lighting [hidden] { display: none; }
+button[aria-pressed="true"].pad, .surface-button[aria-pressed="true"] { border: 2px solid #fff; }
 .trace-toolbar button { padding: 6px 12px; }
 .trace-count { font-variant-numeric: tabular-nums; }
 .trace-scroll { max-height: 55vh; border: 1px solid #2a3953; border-radius: 8px; }

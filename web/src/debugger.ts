@@ -53,7 +53,7 @@ function add<K extends keyof HTMLElementTagNameMap>(
 
 export function createDebugger() {
     const keys = new Map<number, HTMLSpanElement>();
-    const pads = new Map<number, HTMLSpanElement>();
+    const pads = new Map<number, HTMLButtonElement>();
     const buttons = new Map<number, HTMLElement>();
     const wheels: HTMLSpanElement[] = [];
     const faders: HTMLDivElement[] = [];
@@ -91,13 +91,24 @@ export function createDebugger() {
     }
     const padNotes = [40, 41, 42, 43, 48, 49, 50, 51, 36, 37, 38, 39, 44, 45, 46, 47];
     for (const note of padNotes) {
-        const pad = add(requiredElement("#pads", HTMLElement), "span", "pad");
-        pad.title = "Pad note " + note;
+        const pad = add(requiredElement("#pads", HTMLElement), "button", "pad");
+        pad.type = "button";
+        const index = pads.size;
+        pad.title = (index < 8 ? "Top" : "Bottom") + " pad " + (index % 8 + 1);
+        pad.setAttribute("aria-label", pad.title);
         pads.set(note, pad);
     }
     for (const [cc, label] of [[103, "Track ‹"], [102, "Track ›"], [104, "Upper"], [105, "Lower"],
         [112, "Rewind"], [113, "Forward"], [114, "Stop"], [115, "Play"], [116, "Loop"], [117, "Record"]] as const) {
-        buttons.set(cc, add(requiredElement("#button-bank", HTMLElement), "span", "control surface-button", label));
+        const bank = requiredElement("#button-bank", HTMLElement);
+        if (cc === 104 || cc === 105) {
+            const round = add(bank, "button", "control surface-button", label);
+            round.type = "button";
+            round.setAttribute("aria-label", label + " round pad");
+            buttons.set(cc, round);
+        } else {
+            buttons.set(cc, add(bank, "span", "control surface-button", label));
+        }
     }
 
     const traceStatus = requiredElement("#trace-status", HTMLElement);
@@ -125,8 +136,72 @@ export function createDebugger() {
 
     const ledStatus = requiredElement("#led-test-status", HTMLElement);
     const ledButtons = [...document.querySelectorAll<HTMLButtonElement>("#led-test button")];
-    let ledTest: ((button: number) => Promise<void>) | undefined;
+    type LedCommand = (button: number, rgb?: readonly [number, number, number]) => Promise<void>;
+    let ledTest: LedCommand | undefined;
+    let rgbSupported = false;
+    let padsInControl = false;
     let connection: BluetoothRemoteGATTService | undefined;
+
+    const rgbForm = requiredElement("#rgb-lighting", HTMLFormElement);
+    const rgbFields = requiredElement("#rgb-lighting fieldset", HTMLFieldSetElement);
+    const rgbTarget = requiredElement("#rgb-target", HTMLSelectElement);
+    const rgbEffect = requiredElement("#rgb-effect", HTMLSelectElement);
+    const rgbColor = requiredElement("#rgb-color", HTMLSelectElement);
+    const rgbBase = requiredElement("#rgb-base", HTMLSelectElement);
+    const rgbStatus = requiredElement("#rgb-status", HTMLElement);
+    const rgbTargets = new Map<number, HTMLElement>([...pads, [104, buttons.get(104)!], [105, buttons.get(105)!]]);
+    const ledPalette = [
+        [5, "Red", "#ff4545"], [64, "Green", "#4fda64"],
+        [45, "Blue", "#4f86ff"], [3, "White", "#ffffff"],
+    ] as const;
+    for (const [index, [number, element]] of [...rgbTargets].entries()) {
+        const label = index < 16 ? element.title : element.getAttribute("aria-label")!;
+        add(rgbTarget, "option", "", label).value = String(number);
+        element.addEventListener("click", () => {
+            rgbTarget.value = String(number);
+            markRgbSelection();
+        });
+    }
+    for (const [value, label] of ledPalette) {
+        add(rgbColor, "option", "", label).value = String(value);
+        add(rgbBase, "option", "", label).value = String(value);
+    }
+    add(rgbBase, "option", "", "Off").value = "0";
+    rgbBase.value = "0";
+
+    function markRgbSelection() {
+        for (const [number, element] of rgbTargets) {
+            element.setAttribute("aria-pressed", String(number === Number(rgbTarget.value)));
+        }
+    }
+
+    function updateRgbEffect() {
+        requiredElement("#rgb-base-label", HTMLElement).hidden = rgbEffect.value !== "1";
+        requiredElement("#rgb-color-label", HTMLElement).hidden = rgbEffect.value === "3";
+    }
+
+    rgbTarget.addEventListener("change", markRgbSelection);
+    rgbEffect.addEventListener("change", updateRgbEffect);
+    markRgbSelection();
+    rgbForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const target = ledTest;
+        if (!target || !rgbSupported || rgbFields.disabled) return;
+        if (padsInControl) {
+            rgbStatus.textContent = "Turn pad InControl off and read the keyboard status again.";
+            return;
+        }
+        const label = rgbTarget.selectedOptions[0].text;
+        rgbFields.disabled = true;
+        try {
+            await target(Number(rgbTarget.value), [Number(rgbEffect.value), Number(rgbColor.value), Number(rgbBase.value)]);
+            if (target === ledTest) rgbStatus.textContent = label + " command queued. Check the physical LED.";
+        } catch (error) {
+            if (target === ledTest) rgbStatus.textContent = error instanceof Error ? error.message : "Lighting command failed.";
+        } finally {
+            if (target === ledTest) rgbFields.disabled = false;
+        }
+    });
 
     function setLedButtonsEnabled(enabled: boolean) {
         for (const button of ledButtons) button.disabled = !enabled;
@@ -202,13 +277,16 @@ export function createDebugger() {
         const [header, status, number, value] = packet;
         const kind = status >> 4;
         if (!output && isStatusPacket(packet) && value < 16) {
+            padsInControl = Boolean(value & 8);
             const labels = ["Mute/Solo", "Faders", "Knobs", "Pads"];
             finishQuery(labels.map((label, bit) => label + " " + (value & (1 << bit) ? "on" : "off")).join(" · "));
         }
-        if (output && (header >> 4) === 1 && status === 0x9f) {
-            pads.get(number)?.toggleAttribute("data-lit", Boolean(value));
-        } else if (output && (header >> 4) === 1 && status === 0xbf) {
-            buttons.get(number)?.toggleAttribute("data-lit", Boolean(value));
+        if (output && (header >> 4) === 1 && [0x9f, 0x91, 0x92, 0xbf, 0xb1, 0xb2].includes(status)) {
+            const element = kind === 9 ? pads.get(number) : buttons.get(number);
+            element?.toggleAttribute("data-lit", Boolean(value));
+            const color = ledPalette.find(entry => entry[0] === value)?.[2];
+            if (color) element?.style.setProperty("--led-color", color);
+            else element?.style.removeProperty("--led-color");
         } else if (!output && kind === 11) {
             buttons.get(number)?.toggleAttribute("data-pressed", Boolean(value));
         } else if (!output && (status & 15) === 9 && (kind === 8 || kind === 9)) {
@@ -229,7 +307,7 @@ export function createDebugger() {
                 data.getUint8(offset + 8), data.getUint8(offset + 9),
             ];
             packetActivity(output, packet);
-            if (paused || (view !== "raw-midi" && !isStatusPacket(packet))) continue;
+            if (paused || (view !== "raw-midi" && !isStatusPacket(packet) && !(output && (packet[0] >> 4) === 1))) continue;
             records.push({
                 direction: output ? "out" : "in",
                 time: (data.getUint32(offset + 2, true) / 1000).toFixed(3),
@@ -306,8 +384,12 @@ export function createDebugger() {
             }
             if (connection === service) await setSubscription();
         },
-        setLedTest(test?: (button: number) => Promise<void>) {
+        setLedTest(test: LedCommand | undefined, rgb: boolean) {
             ledTest = test;
+            rgbSupported = rgb && Boolean(test);
+            rgbFields.disabled = !rgbSupported;
+            rgbStatus.textContent = rgbSupported ? "Choose a pad and apply a lighting effect."
+                : "Update the ESP32 firmware to control the RGB pads.";
             setLedButtonsEnabled(Boolean(test));
             finishQuery(test && characteristic ? "Read the mode and Mute/Solo LEDs from the keyboard."
                 : "InControl status requires the updated firmware and Raw MIDI capture.");
@@ -317,6 +399,9 @@ export function createDebugger() {
         disconnect() {
             connection = undefined;
             ledTest = undefined;
+            rgbSupported = padsInControl = false;
+            rgbFields.disabled = true;
+            rgbStatus.textContent = "Connect Bluetooth to control the RGB pads.";
             finishQuery("Connect Bluetooth to read the keyboard’s InControl LEDs.");
             setLedButtonsEnabled(false);
             ledStatus.textContent = "Connect Bluetooth to test the LEDs.";
@@ -328,6 +413,7 @@ export function createDebugger() {
             for (const element of [...buttons.values(), ...pads.values()]) {
                 element.removeAttribute("data-pressed");
                 element.removeAttribute("data-lit");
+                element.style.removeProperty("--led-color");
             }
         },
         notes(track: number, notes: ReadonlyMap<number, number>) {

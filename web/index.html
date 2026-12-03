@@ -134,6 +134,21 @@
       <h3>InControl status</h3>
       <button type="button" id="incontrol-query" disabled>Read keyboard status</button>
       <p id="incontrol-status" role="status">Connect Bluetooth to read the keyboard’s InControl LEDs.</p>
+      <h3>RGB pad lighting</h3>
+      <p>Turn pad InControl off. Select a square or round pad on the diagram or from the list, then apply a color.</p>
+      <form id="rgb-lighting">
+        <fieldset class="trace-toolbar" disabled>
+          <label>Pad <select id="rgb-target"></select></label>
+          <label>Effect <select id="rgb-effect">
+            <option value="0">Solid</option><option value="1">Flash</option>
+            <option value="2">Pulse</option><option value="3">Off</option>
+          </select></label>
+          <label id="rgb-color-label">Color <select id="rgb-color"></select></label>
+          <label id="rgb-base-label" hidden>Alternate color <select id="rgb-base"></select></label>
+          <button type="submit">Apply lighting</button>
+        </fieldset>
+      </form>
+      <p id="rgb-status" role="status">Connect Bluetooth to control the RGB pads.</p>
       <h3>Button LED test</h3>
       <p>Use Basic mode (pad and fader InControl off). Each test lights one button for two seconds.
         Press and release the physical buttons to check their input on the diagram.</p>

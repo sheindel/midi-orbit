@@ -216,6 +216,13 @@ query the Launchkey. The reply reports the pad, knob, and fader InControl
 LEDs and the Mute/Solo LED. **Raw MIDI** also shows the outgoing query
 (`19 9F 0B 00`) and any response.
 
+In **Keyboard → RGB pad lighting**, turn pad InControl off, select one of
+the 16 square pads or two round pads, and apply **Solid**, **Flash**,
+**Pulse**, or **Off**. Flash alternates the selected color with an
+alternate color or darkness. Manually controlled square pads keep their
+lighting settings during normal key playback until the keyboard is
+reconnected. **Raw MIDI** shows the outgoing lighting messages.
+
 In **Keyboard → Button LED test**, turn off the pad and fader InControl
 buttons and select **Upper round**, **Lower round**, or **Mute/Solo**.
 The ESP32 sends a two-second pulse to the selected LED. Check the physical

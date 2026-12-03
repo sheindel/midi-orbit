@@ -318,10 +318,10 @@ button.addEventListener("click", async () => {
         characteristic.addEventListener("characteristicvaluechanged", receive);
         await characteristic.startNotifications();
         await midiDebugger.connect(service);
-        const supportsLedTest = await songs.connect(service);
+        const lighting = await songs.connect(service);
         await songStream.connect(service);
         if (!server.connected) throw new Error("Bluetooth disconnected.");
-        midiDebugger.setLedTest(supportsLedTest ? button => songs.testLed(button) : undefined);
+        midiDebugger.setLedTest(lighting.ledTest ? (button, rgb) => songs.testLed(button, rgb) : undefined, lighting.rgb);
         status.textContent = "Connected. Play the Launchkey or start the demo song.";
         button.textContent = "Disconnect";
     } catch (error) {

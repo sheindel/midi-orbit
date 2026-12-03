@@ -28,9 +28,11 @@ static uint8_t wanted_pad;
 static uint8_t lit_pad;
 static uint8_t wanted_button;
 static uint8_t lit_button;
+static bool rgb_in_flight;
+static uint16_t custom_pads;
 static int64_t button_off_at;
 // The USB task owns the LED state. BLE posts the latest requested button here.
-enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE, INCONTROL_STATUS_NOTE = 11 };
+enum { LED_TEST_UNAVAILABLE, LED_TEST_IDLE, INCONTROL_STATUS_NOTE = 11, RGB_REQUEST = 1u << 24 };
 static atomic_uint led_test_request;
 static QueueHandle_t transmit_queue;
 static atomic_bool transmit_available;
@@ -83,6 +85,8 @@ static void submit_input(void)
 static void sent(usb_transfer_t *transfer)
 {
     output_pending = false;
+    bool rgb = rgb_in_flight;
+    rgb_in_flight = false;
     if (transfer->status != USB_TRANSFER_STATUS_COMPLETED ||
         transfer->actual_num_bytes != transfer->num_bytes) {
         if (!disconnected) {
@@ -91,7 +95,7 @@ static void sent(usb_transfer_t *transfer)
             if (in_flight_messages) {
                 atomic_fetch_add(&transmit_errors, in_flight_messages);
                 atomic_store(&panic_requested, true);
-            } else if (transfer->data_buffer[1] == 0x9f &&
+            } else if (!rgb && transfer->data_buffer[1] == 0x9f &&
                        transfer->data_buffer[2] != INCONTROL_STATUS_NOTE) {
                 wanted_pad = lit_pad;
             }
@@ -102,7 +106,17 @@ static void sent(usb_transfer_t *transfer)
     for (int offset = 0; offset + 4 <= transfer->actual_num_bytes; offset += 4) {
         midi_ble_trace(true, packet + offset);
     }
-    if (packet[0] == 0x1b) {
+    if (rgb) {
+        uint8_t number = packet[2];
+        if (number >= PAD_FIRST && number < PAD_FIRST + PAD_COUNT) {
+            custom_pads |= 1u << (number - PAD_FIRST);
+            if (lit_pad == number) lit_pad = 0;
+            if (wanted_pad == number) wanted_pad = 0;
+        } else {
+            if (lit_button == number) lit_button = 0;
+            if (wanted_button == number) wanted_button = 0;
+        }
+    } else if (packet[0] == 0x1b) {
         lit_button = packet[3] ? packet[2] : 0;
     } else if (packet[0] >> 4) {
         if (packet[2] != INCONTROL_STATUS_NOTE) lit_pad = packet[3] ? packet[2] : 0;
@@ -153,19 +167,30 @@ bool midi_usb_enqueue(const uint8_t message[3])
     return true;
 }
 
-bool midi_usb_test_led(uint8_t button)
+static bool request_led(unsigned request)
 {
-    if (button != 59 && button != 104 && button != 105 && button != INCONTROL_STATUS_NOTE) {
+    unsigned pending = LED_TEST_IDLE;
+    if (!atomic_compare_exchange_strong(&led_test_request, &pending, request)) {
         return false;
     }
-    unsigned pending = atomic_load(&led_test_request);
-    do {
-        if (pending == LED_TEST_UNAVAILABLE) {
-            return false;
-        }
-    } while (!atomic_compare_exchange_weak(&led_test_request, &pending, button));
     usb_host_client_unblock(client);
     return true;
+}
+
+bool midi_usb_test_led(uint8_t button)
+{
+    return (button == 59 || button == 104 || button == 105 ||
+            button == INCONTROL_STATUS_NOTE) && request_led(button);
+}
+
+bool midi_usb_rgb(uint8_t number, uint8_t effect, uint8_t color, uint8_t base)
+{
+    bool square = number >= PAD_FIRST && number < PAD_FIRST + PAD_COUNT;
+    if ((!square && number != 104 && number != 105) ||
+        effect > 3 || color > 127 || base > 127) {
+        return false;
+    }
+    return request_led(RGB_REQUEST | number | (effect << 7) | (color << 9) | (base << 16));
 }
 
 void midi_usb_panic(void)
@@ -235,6 +260,30 @@ static bool send_playback(void)
     return true;
 }
 
+static bool send_rgb(unsigned request)
+{
+    uint8_t number = request & 127;
+    unsigned effect = (request >> 7) & 3;
+    uint8_t color = (request >> 9) & 127;
+    uint8_t base = (request >> 16) & 127;
+    uint8_t status = number >= 104 ? 0xb0 : 0x90;
+    // Solid, flash, pulse, and off use channels 16, 2, 3, and 16.
+    const uint8_t channels[] = { 15, 1, 2, 15 };
+    unsigned count = 0;
+    if (effect == 1) {
+        if (max_packets < 2) return false;
+        encode(output->data_buffer, 1, status | 15, number, base);
+        ++count;
+    }
+    encode(output->data_buffer + count * 4, 1, status | channels[effect], number,
+           effect == 3 ? 0 : color);
+    in_flight_messages = 0;
+    esp_err_t result = submit_output(count + 1);
+    if (result != ESP_OK) ESP_LOGW(TAG, "RGB LED write submit: %s", esp_err_to_name(result));
+    rgb_in_flight = result == ESP_OK;
+    return rgb_in_flight;
+}
+
 static bool update_test_led(void)
 {
     unsigned request = atomic_load(&led_test_request);
@@ -244,6 +293,7 @@ static bool update_test_led(void)
     if (output_pending) return false;
     if (request != LED_TEST_IDLE) {
         request = atomic_exchange(&led_test_request, LED_TEST_IDLE);
+        if (request & RGB_REQUEST) return send_rgb(request);
         if (request == INCONTROL_STATUS_NOTE) {
             encode(output->data_buffer, 1, 0x9f, INCONTROL_STATUS_NOTE, 0);
             in_flight_messages = 0;
@@ -303,7 +353,8 @@ static void received(usb_transfer_t *transfer)
         midi_engine_input(packet, launchkey_mkii);
         if (launchkey_mkii && packet[0] == 0x09 && packet[1] == 0x90 &&
             packet[2] < 128 && packet[3] > 0 && packet[3] < 128) {
-            wanted_pad = PAD_FIRST + packet[2] % PAD_COUNT;
+            unsigned pad = packet[2] % PAD_COUNT;
+            wanted_pad = custom_pads & (1u << pad) ? 0 : PAD_FIRST + pad;
         }
     }
     if (!disconnected) {
@@ -321,6 +372,7 @@ static esp_err_t start_midi(void)
                      (identity->idProduct == 0x007c || identity->idProduct == 0x7c7a);
     wanted_pad = PAD_FIRST;
     lit_pad = 0;
+    custom_pads = 0;
     wanted_button = lit_button = 0;
 
     const usb_config_desc_t *config;

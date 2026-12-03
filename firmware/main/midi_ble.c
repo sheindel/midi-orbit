@@ -212,6 +212,10 @@ static int access_songs(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctx
     if (length && data[0] == 9) {
         return length == 2 && midi_usb_test_led(data[1]) ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     }
+    if (length && data[0] == 10) {
+        return length == 5 && midi_usb_rgb(data[1], data[2], data[3], data[4])
+               ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
     if (!midi_songs_write(data, length)) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     midi_engine_wake();
     return 0;

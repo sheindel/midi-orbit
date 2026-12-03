@@ -174,7 +174,7 @@ unsigned midi_songs_read(uint8_t buffer[20])
         read_offset = -1;
     } else {
         buffer[0] = 0;
-        buffer[1] = (recording ? 1 : 0) | (truncated ? 2 : 0) | 4; // Button LED test supported.
+        buffer[1] = (recording ? 1 : 0) | (truncated ? 2 : 0) | 4 | 8; // Button LED test and RGB controls supported.
         buffer[2] = take.count;
         buffer[3] = take.count >> 8;
         put32(buffer + 4, take.duration);

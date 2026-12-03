@@ -2,7 +2,7 @@ import { requiredElement } from "./dom.js";
 import { encodeTake, parseMidi, type MidiEvent } from "./midi-file.js";
 
 const characteristicId = "9f4d4662-d310-4bc5-a12b-10a55cae0004";
-const command = { begin: 1, append: 2, commit: 3, play: 4, stop: 5, record: 6, finish: 7, chunk: 8, testLed: 9 };
+const command = { begin: 1, append: 2, commit: 3, play: 4, stop: 5, record: 6, finish: 7, chunk: 8, testLed: 9, rgb: 10 };
 const button = (name: string) => requiredElement("#song-" + name, HTMLButtonElement);
 const status = requiredElement("#songs-status", HTMLElement);
 const timing = requiredElement("#song-timing", HTMLElement);
@@ -12,6 +12,7 @@ const takeStatus = requiredElement("#take-status", HTMLElement);
 interface BoardStatus {
     recording: boolean;
     ledTest: boolean;
+    rgb: boolean;
     truncated: boolean;
     count: number;
     duration: number;
@@ -47,7 +48,7 @@ export function createSongs() {
         const flags = data.getUint8(1);
         state = {
             recording: Boolean(flags & 1),
-            ledTest: Boolean(flags & 4), truncated: Boolean(flags & 2),
+            ledTest: Boolean(flags & 4), rgb: Boolean(flags & 8), truncated: Boolean(flags & 2),
             count: data.getUint16(2, true), duration: data.getUint32(4, true),
             uploaded: data.getUint16(8, true), lateness: data.getUint32(10, true), generation: data.getUint16(14, true),
         };
@@ -187,18 +188,20 @@ export function createSongs() {
                 status.textContent = "Song transfer requires the updated MIDI Orbit firmware.";
             }
             controls();
-            return state?.ledTest === true;
+            return { ledTest: state?.ledTest === true, rgb: state?.rgb === true };
         },
-        async testLed(button: number) {
+        async testLed(button: number, rgb?: readonly [number, number, number]) {
             const target = characteristic;
             if (!target || !state?.ledTest) throw new Error("Reconnect Bluetooth to test the LEDs.");
+            if (rgb && !state.rgb) throw new Error("Update the ESP32 firmware to use RGB controls.");
             if (busy) throw new Error("Wait for the current song operation to finish.");
             busy = true;
             controls();
             try {
-                await target.writeValueWithResponse(Uint8Array.of(command.testLed, button));
+                await target.writeValueWithResponse(rgb ? Uint8Array.of(command.rgb, button, ...rgb)
+                    : Uint8Array.of(command.testLed, button));
             } catch {
-                throw new Error("LED test failed. Check the USB connection to your Launchkey and try again.");
+                throw new Error("LED test failed. Check the USB connection to your Launchkey or wait for the current LED command to finish, then try again.");
             } finally {
                 if (characteristic === target) {
                     busy = false;
