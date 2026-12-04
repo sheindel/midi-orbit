@@ -47,3 +47,6 @@ button[aria-pressed="true"].pad, .surface-button[aria-pressed="true"] { border: 
 .trace-scroll th { position: sticky; top: 0; background: #1d2a3e; }
 .trace-scroll td:nth-child(-n+4) { font-family: ui-monospace, monospace; }
 .fader-button { width: 10px; height: 7px; margin: 2px auto 0; padding: 0; }
+.audition-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(2.6rem, 1fr)); gap: 4px; }
+.audition-keys button { padding: 8px 2px; min-height: 44px; }
+.audition-keys .sharp { background: #263653; color: #eff5ff; }

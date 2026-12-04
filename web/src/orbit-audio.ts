@@ -3,6 +3,7 @@ import { createDebugger } from "./debugger.js";
 import { createSongs } from "./songs.js";
 import { createStream } from "./stream.js";
 import { pianoSamples } from "./piano-samples.js";
+import { createBrowserPlayback } from "./browser-playback.js";
 
 type Voice = {
     gain: GainNode;
@@ -156,7 +157,7 @@ async function loadPiano(graph: AudioGraph) {
     }
 }
 
-function configureAudio() {
+async function configureAudio(preloadPiano = true) {
     if (!audio) {
         const context = new AudioContext({ latencyHint: "interactive" });
         const master = context.createGain();
@@ -183,9 +184,11 @@ function configureAudio() {
         lfo.connect(vibrato);
         lfo.start();
     }
-    const ready = audio.context.resume();
-    if (tracks.some(track => track.waveform.value === "piano")) void loadPiano(audio);
-    return ready;
+    const graph = audio;
+    const ready = graph.context.resume();
+    if (preloadPiano && tracks.some(track => track.waveform.value === "piano")) void loadPiano(graph);
+    await ready;
+    return graph;
 }
 
 function applyNotes(track: Track, notes: ReadonlyMap<number, number>) {
@@ -412,10 +415,11 @@ button.addEventListener("click", async () => {
 });
 
 volume.addEventListener("input", setMaster);
+createBrowserPlayback(async () => (await configureAudio(false)).master);
 
 if (!navigator.bluetooth) {
     button.disabled = true;
-    status.textContent = "Web Bluetooth is unavailable here. Open this page in a compatible browser over HTTPS or localhost.";
+    status.textContent = "Bluetooth is unavailable in this browser. You can still play MIDI files in Songs.";
 }
 
 if ("serviceWorker" in navigator) {

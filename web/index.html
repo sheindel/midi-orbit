@@ -82,8 +82,35 @@
     </section>
     <section id="songs-view" hidden>
       <h2>Songs</h2>
-      <p id="songs-status" role="status">Connect Bluetooth to upload or record.</p>
       <label>Song file <input id="song-file" type="file" accept=".mid,.midi,audio/midi"></label>
+      <h3>Browser playback</h3>
+      <div class="trace-toolbar">
+        <button id="browser-play" type="button" disabled>Play in browser</button>
+        <button id="browser-stop" type="button" aria-label="Stop browser playback" disabled>Stop</button>
+        <button id="browser-demo" type="button" disabled>Play demo</button>
+      </div>
+      <label>Position <input id="browser-position" type="range" min="0" max="0" step="0.01" value="0" disabled>
+        <span id="browser-time">0:00 / 0:00</span>
+      </label>
+      <label>Speed
+        <select id="browser-speed">
+          <option value="0.5">50%</option>
+          <option value="0.75">75%</option>
+          <option value="1" selected>100%</option>
+          <option value="1.25">125%</option>
+          <option value="1.5">150%</option>
+        </select>
+      </label>
+      <p id="browser-status" role="status"></p>
+      <h3>Try an instrument</h3>
+      <label>Instrument
+        <select id="audition-instrument" disabled><option value="0">Grand piano</option></select>
+      </label>
+      <div id="audition-keys" class="audition-keys" role="group" aria-label="Playable notes"></div>
+      <p id="audition-status" role="status"></p>
+      <small><a href="./samples/general-midi/LICENSE.txt">GeneralUser GS sound bank credits</a></small>
+      <h3>Play on the board</h3>
+      <p id="songs-status" role="status">Connect Bluetooth to upload or record.</p>
       <div class="trace-toolbar">
         <button id="song-upload" type="button" disabled>Upload</button>
         <button id="song-play" type="button" disabled>Play on board</button>

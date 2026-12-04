@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
-    "build": "node scripts/copy-assets.mjs && tsc && tsc -p tsconfig.worker.json",
+    "build": "node scripts/copy-assets.mjs && tsc && tsc -p tsconfig.worker.json && esbuild src/gm-audio.ts --bundle --format=esm --target=es2022 --outfile=dist/gm-audio.js",
     "dev": "npm run build && python3 -m http.server --bind 127.0.0.1 --directory dist 8000"
   },
   "devDependencies": {
     "@types/web-bluetooth": "0.0.22",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "spessasynth_lib": "4.4.12"
   }
 }

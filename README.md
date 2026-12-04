@@ -130,6 +130,15 @@ Open the published [MIDI Orbit Audio](https://sheindel.github.io/midi-orbit/)
 in a browser that supports Web Bluetooth. GitHub Pages serves the static app
 over HTTPS. MIDI messages travel directly between the ESP32 and the browser.
 
+In **Songs**, select a MIDI file and choose **Play in browser**, or play the
+built-in demo. Browser playback follows General MIDI instrument assignments
+and plays percussion. Use position and speed to revisit a passage or slow it
+down. Under **Try an instrument**, tap a key to load the sound bank, then
+choose from 128 melodic programs and play the keys to hear it.
+Browser playback and instrument previews use the master volume and work
+without Bluetooth. After the app and sound bank have been cached, they also
+work offline.
+
 For local development, use Node.js 24 and Python 3. From the workspace root, run:
 
 ```sh
