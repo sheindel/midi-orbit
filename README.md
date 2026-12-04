@@ -147,10 +147,17 @@ click **Connect Bluetooth**, and select **MIDI Orbit**. Play the Launchkey
 or send `p` over the board's UART to hear the demo. For a phone test, serve the
 same two files over trusted HTTPS and use a compatible browser.
 
-The prototype uses a custom BLE GATT service and a polyphonic Web Audio synth.
-The browser mixes **Live keyboard** and **Song playback** independently. Each
-track has its own level, low-pass filter, waveform, and mute. The same note
-can sound on both tracks, with independent note release and sustain.
+The app uses a custom BLE GATT service and mixes **Live keyboard** and
+**Song playback** independently. Both tracks default to a sampled Yamaha C5
+grand piano. Use each track's **Instrument** menu to choose the piano or one
+of the four synth waveforms. Both use the existing mixer, envelope, and
+octave controls. The same note can sound on both tracks, with independent
+note release and sustain. Piano tracks use the original synth sound while
+the app loads the samples and if the samples are unavailable. Once the app
+is cached, the piano samples are available offline.
+
+The piano uses Alexander Holm's [Salamander Grand Piano recordings](https://github.com/Tonejs/audio/blob/efd8296360f9526e379bfbe5c1698ff54d6a1d34/salamander/README)
+under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 Leave the Launchkey's potentiometer and fader InControl buttons off to use
 these Basic mode mappings:
@@ -166,7 +173,7 @@ these Basic mode mappings:
 | Fader 9 | Master volume |
 | Knobs 1 and 2 | Live and song filter cutoff |
 | Knobs 3 and 4 | Live and song filter resonance |
-| Knobs 5 and 6 | Live and song oscillator waveform |
+| Knobs 5 and 6 | Select a synth waveform for the live and song tracks |
 | Knobs 7 and 8 | Live and song octave |
 | Play, Stop, Loop | Start the demo, stop it, or toggle repeat |
 

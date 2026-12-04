@@ -1,13 +1,16 @@
+import { pianoSamples } from "./piano-samples.js";
+
 declare const self: ServiceWorkerGlobalScope;
 export {};
 
 const worker = self;
 
 const cachePrefix = "midi-orbit-audio-" + worker.registration.scope + "-";
-const cacheName = cachePrefix + "v6";
+const cacheName = cachePrefix + "v8";
 const assets = [
     "./",
     "./orbit-audio.js",
+    "./piano-samples.js",
     "./dom.js",
     "./debugger.js",
     "./debugger.css",
@@ -18,6 +21,8 @@ const assets = [
     "./icons/orbit-180.png",
     "./icons/orbit-192.png",
     "./icons/orbit-512.png",
+    "./samples/piano/credits.txt",
+    ...pianoSamples.map(sample => sample.path),
 ].map(path => new URL(path, worker.registration.scope).href);
 const startUrl = assets[0];
 

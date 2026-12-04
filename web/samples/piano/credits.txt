@@ -1,0 +1,8 @@
+Salamander Grand Piano by Alexander Holm
+Recordings of a Yamaha C5 grand piano
+
+Licensed under Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+
+MIDI Orbit uses a subset of the MP3 files distributed by Tone.js.
+https://github.com/Tonejs/audio/tree/efd8296360f9526e379bfbe5c1698ff54d6a1d34/salamander

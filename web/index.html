@@ -51,13 +51,16 @@
       <span>Modulation <strong id="modulation">0%</strong></span>
     </div>
     <div class="tracks" id="tracks"></div>
+    <p id="piano-status" role="status" hidden></p>
+    <small><a href="./samples/piano/credits.txt">Piano sample credits</a></small>
     <template id="track-template">
       <section class="track">
         <h2></h2>
         <label>Level <input data-control="level" type="range" min="0" max="127" value="105"></label>
         <label>Filter <input data-control="filter" type="range" min="0" max="127" value="127"></label>
-        <label>Waveform
+        <label>Instrument
           <select data-control="waveform">
+            <option value="piano">Grand piano</option>
             <option value="triangle">Triangle</option>
             <option value="sine">Sine</option>
             <option value="sawtooth">Saw</option>

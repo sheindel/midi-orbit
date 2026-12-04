@@ -2,12 +2,15 @@ import { requiredElement } from "./dom.js";
 import { createDebugger } from "./debugger.js";
 import { createSongs } from "./songs.js";
 import { createStream } from "./stream.js";
+import { pianoSamples } from "./piano-samples.js";
 
-interface Voice {
-    oscillator: OscillatorNode;
+type Voice = {
     gain: GainNode;
     level: number;
-}
+} & (
+    { kind: "oscillator"; source: OscillatorNode } |
+    { kind: "piano"; source: AudioBufferSourceNode; sampleNote: number }
+);
 
 interface Track {
     index: number;
@@ -22,6 +25,7 @@ interface Track {
     octave: HTMLInputElement;
     notes: HTMLOutputElement;
     voices: Map<number, Voice>;
+    activeNotes: ReadonlyMap<number, number>;
     nodes?: { bus: GainNode; lowpass: BiquadFilterNode; panner: StereoPannerNode };
     snapshot?: Map<number, number>;
     sequence?: number;
@@ -33,6 +37,8 @@ interface AudioGraph {
     context: AudioContext;
     master: GainNode;
     vibrato: GainNode;
+    piano?: { note: number; buffer: AudioBuffer }[];
+    loadingPiano?: boolean;
 }
 
 const midiDebugger = createDebugger();
@@ -45,6 +51,7 @@ const volume = requiredElement("#volume", HTMLInputElement);
 const status = requiredElement("#status", HTMLElement);
 const pitchDisplay = requiredElement("#pitch", HTMLElement);
 const modDisplay = requiredElement("#modulation", HTMLElement);
+const pianoStatus = requiredElement("#piano-status", HTMLElement);
 const waveforms = ["sine", "triangle", "sawtooth", "square"] as const;
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 
@@ -59,12 +66,24 @@ const tracks: Track[] = ["Live keyboard", "Song playback"].map((name, index) => 
         waveform: requiredElement('[data-control="waveform"]', HTMLSelectElement, row), mute: input("mute"),
         pan: input("pan"), attack: input("attack"), release: input("release"),
         resonance: input("resonance"), octave: input("octave"),
-        notes: requiredElement("output", HTMLOutputElement, row), voices: new Map(),
+        notes: requiredElement("output", HTMLOutputElement, row), voices: new Map(), activeNotes: new Map(),
     };
-    track.waveform.value = index ? "sine" : "triangle";
+    track.waveform.value = "piano";
+    let previousInstrument = track.waveform.value;
     for (const input of row.querySelectorAll("input, select")) {
         input.addEventListener("input", () => setMix(track));
     }
+    track.waveform.addEventListener("input", () => {
+        const instrument = track.waveform.value;
+        if (instrument === previousInstrument) return;
+        if (audio && instrument === "piano") void loadPiano(audio);
+        if (audio && (instrument === "piano" || previousInstrument === "piano")) {
+            for (const voice of track.voices.values()) releaseVoice(voice, audio.context.currentTime, 0.012);
+            track.voices.clear();
+            playNotes(track, track.activeNotes);
+        }
+        previousInstrument = instrument;
+    });
     requiredElement("#tracks", HTMLElement).append(row);
     return track;
 });
@@ -77,7 +96,7 @@ let hardware: number[] = [];
 let hardwareExtra: number[] = [];
 
 function waveform(track: Track): OscillatorType {
-    return waveforms.find(option => option === track.waveform.value) ?? "triangle";
+    return waveforms.find(option => option === track.waveform.value) ?? (track.index ? "sine" : "triangle");
 }
 
 function setMix(track: Track) {
@@ -91,13 +110,22 @@ function setMix(track: Track) {
     const pan = Number(track.pan.value) - 64;
     panner.pan.setTargetAtTime(pan / (pan < 0 ? 64 : 63), now, 0.012);
     for (const [note, voice] of track.voices) {
-        voice.oscillator.type = waveform(track);
-        voice.oscillator.frequency.setTargetAtTime(noteFrequency(track, note), now, 0.012);
+        const pitch = transposedNote(track, note);
+        if (voice.kind === "piano") {
+            voice.source.playbackRate.setTargetAtTime(pitchRatio(pitch, voice.sampleNote), now, 0.012);
+        } else {
+            voice.source.type = waveform(track);
+            voice.source.frequency.setTargetAtTime(440 * pitchRatio(pitch, 69), now, 0.012);
+        }
     }
 }
 
-function noteFrequency(track: Track, note: number) {
-    return 440 * 2 ** ((note - 69) / 12 + Number(track.octave.value));
+function transposedNote(track: Track, note: number) {
+    return note + Number(track.octave.value) * 12;
+}
+
+function pitchRatio(note: number, reference: number) {
+    return 2 ** ((note - reference) / 12);
 }
 
 function envelope(slider: HTMLInputElement) {
@@ -106,6 +134,26 @@ function envelope(slider: HTMLInputElement) {
 
 function setMaster() {
     if (audio) audio.master.gain.setTargetAtTime(Number(volume.value) / 127, audio.context.currentTime, 0.02);
+}
+
+async function loadPiano(graph: AudioGraph) {
+    if (graph.piano || graph.loadingPiano) return;
+    graph.loadingPiano = true;
+    pianoStatus.hidden = false;
+    pianoStatus.textContent = "Loading grand piano samples…";
+    try {
+        graph.piano = await Promise.all(pianoSamples.map(async ({ note, path }) => {
+            const response = await fetch(new URL(path, import.meta.url));
+            if (!response.ok) throw new Error(`Piano sample download failed (${response.status})`);
+            return { note, buffer: await graph.context.decodeAudioData(await response.arrayBuffer()) };
+        }));
+        pianoStatus.hidden = true;
+    } catch (error) {
+        pianoStatus.textContent = "Grand piano samples are unavailable. Piano tracks will use synth sounds.";
+        console.warn("MIDI Orbit could not load its piano samples", error);
+    } finally {
+        graph.loadingPiano = false;
+    }
 }
 
 function configureAudio() {
@@ -135,27 +183,60 @@ function configureAudio() {
         lfo.connect(vibrato);
         lfo.start();
     }
-    return audio.context.resume();
+    const ready = audio.context.resume();
+    if (tracks.some(track => track.waveform.value === "piano")) void loadPiano(audio);
+    return ready;
 }
 
 function applyNotes(track: Track, notes: ReadonlyMap<number, number>) {
+    track.activeNotes = notes;
     midiDebugger.notes(track.index, notes);
     if (track.index) songs.notes(notes);
+    playNotes(track, notes);
+    const text = [...notes.keys()].map(note =>
+        noteNames[note % 12] + (Math.floor(note / 12) - 1)).join(" · ");
+    const label = text || "No notes playing";
+    if (track.notes.textContent !== label) track.notes.textContent = label;
+}
+
+function releaseVoice(voice: Voice, now: number, release: number) {
+    voice.gain.gain.cancelAndHoldAtTime(now);
+    voice.gain.gain.setTargetAtTime(0, now, release);
+    voice.source.stop(now + release * 6);
+}
+
+function createVoice(track: Track, graph: AudioGraph, note: number): Voice {
+    const { context, piano } = graph;
+    const gain = context.createGain();
+    const pitch = transposedNote(track, note);
+    if (track.waveform.value === "piano" && piano) {
+        const sample = piano.reduce((nearest, candidate) =>
+            Math.abs(candidate.note - pitch) < Math.abs(nearest.note - pitch) ? candidate : nearest);
+        const source = context.createBufferSource();
+        source.buffer = sample.buffer;
+        source.playbackRate.value = pitchRatio(pitch, sample.note);
+        return { kind: "piano", source, gain, sampleNote: sample.note, level: 0 };
+    }
+    const source = context.createOscillator();
+    source.type = waveform(track);
+    source.frequency.value = 440 * pitchRatio(pitch, 69);
+    return { kind: "oscillator", source, gain, level: 0 };
+}
+
+function playNotes(track: Track, notes: ReadonlyMap<number, number>) {
     if (!audio || !track.nodes) return;
     const { context, vibrato } = audio;
     const now = context.currentTime;
     for (const [note, voice] of track.voices) {
         if (!notes.has(note)) {
-            voice.gain.gain.cancelAndHoldAtTime(now);
-            const release = envelope(track.release);
-            voice.gain.gain.setTargetAtTime(0, now, release);
-            voice.oscillator.stop(now + release * 6);
+            releaseVoice(voice, now, envelope(track.release));
             track.voices.delete(note);
         }
     }
     for (const [note, velocity] of notes) {
-        const level = 0.11 * velocity / (127 * Math.sqrt(notes.size));
         const existing = track.voices.get(note);
+        const voice = existing ?? createVoice(track, audio, note);
+        const level = (voice.kind === "piano" ? 0.33 : 0.11) * velocity / (127 * Math.sqrt(notes.size));
         if (existing) {
             if (level !== existing.level) {
                 existing.gain.gain.setTargetAtTime(level, now, 0.015);
@@ -163,30 +244,24 @@ function applyNotes(track: Track, notes: ReadonlyMap<number, number>) {
             }
             continue;
         }
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.type = waveform(track);
-        oscillator.frequency.value = noteFrequency(track, note);
-        oscillator.connect(gain);
+        const { source, gain } = voice;
+        source.connect(gain);
         gain.connect(track.nodes.lowpass);
         if (!track.index) {
-            oscillator.detune.value = bend;
-            vibrato.connect(oscillator.detune);
+            source.detune.value = bend;
+            vibrato.connect(source.detune);
         }
         gain.gain.value = 0;
         gain.gain.setTargetAtTime(level, now, envelope(track.attack));
-        oscillator.onended = () => {
-            if (!track.index) vibrato.disconnect(oscillator.detune);
-            oscillator.disconnect();
+        source.onended = () => {
+            if (!track.index) vibrato.disconnect(source.detune);
+            source.disconnect();
             gain.disconnect();
         };
-        oscillator.start(now);
-        track.voices.set(note, { oscillator, gain, level });
+        source.start(now);
+        voice.level = level;
+        track.voices.set(note, voice);
     }
-    const text = [...notes.keys()].map(note =>
-        noteNames[note % 12] + (Math.floor(note / 12) - 1)).join(" · ");
-    const label = text || "No notes playing";
-    if (track.notes.textContent !== label) track.notes.textContent = label;
 }
 
 function setWheels(pitch: number, modulation: number) {
@@ -196,7 +271,7 @@ function setWheels(pitch: number, modulation: number) {
     if (bend !== nextBend) {
         bend = nextBend;
         for (const voice of tracks[0].voices.values()) {
-            voice.oscillator.detune.setTargetAtTime(bend, now, 0.006);
+            voice.source.detune.setTargetAtTime(bend, now, 0.006);
         }
         pitchDisplay.textContent = `${(bend / 100).toFixed(2)} st`;
     }
