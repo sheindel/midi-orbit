@@ -166,6 +166,11 @@ async function loadPiano(graph: AudioGraph) {
             if (!response.ok) throw new Error(`Piano sample download failed (${response.status})`);
             return { note, buffer: await graph.context.decodeAudioData(await response.arrayBuffer()) };
         }));
+        for (const track of tracks) {
+            if (track.instrument.value !== "piano") continue;
+            releaseTrackVoices(track, graph.context.currentTime);
+            playNotes(track, track.activeNotes);
+        }
         pianoStatus.hidden = true;
     } catch (error) {
         pianoStatus.textContent = "Grand piano samples are unavailable. Piano tracks will use synth sounds.";
@@ -298,7 +303,8 @@ function playNotes(track: Track, notes: ReadonlyMap<number, number>) {
     for (const [note, velocity] of notes) {
         const existing = track.voices.get(note);
         const voice = existing ?? createVoice(track, audio, note);
-        const level = (voice.kind === "piano" ? 0.33 : 0.11) * velocity / (127 * Math.sqrt(notes.size));
+        // Keep held notes at their own velocity when other notes enter or leave.
+        const level = (voice.kind === "piano" ? 0.22 : 0.11) * velocity / 127;
         if (existing) {
             if (level !== existing.level) {
                 existing.gain.gain.setTargetAtTime(level, now, 0.015);
