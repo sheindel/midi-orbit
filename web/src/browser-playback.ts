@@ -1,4 +1,5 @@
 import { requiredElement } from "./dom.js";
+import { appendGeneralMidiPrograms } from "./gm-programs.js";
 import type { createGeneralMidi } from "./gm-audio.js";
 
 type BrowserSynth = Awaited<ReturnType<typeof createGeneralMidi>>;
@@ -64,8 +65,9 @@ export function createBrowserPlayback(openAudio: () => Promise<AudioNode>) {
         pendingEngine ??= (async () => {
             const { createGeneralMidi } = await import("./gm-audio.js");
             const result = await createGeneralMidi(output);
-            instrument.replaceChildren(...result.presets.map(patch => new Option(patch.name, String(patch.program))));
-            instrument.disabled = !result.presets.length;
+            instrument.replaceChildren();
+            appendGeneralMidiPrograms(instrument);
+            instrument.disabled = false;
             result.sequencer.eventHandler.addEvent("songEnded", "browser-controls", () => {
                 if (!playing) return;
                 pause();

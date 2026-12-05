@@ -4,6 +4,8 @@ import { createSongs } from "./songs.js";
 import { createStream } from "./stream.js";
 import { pianoSamples } from "./piano-samples.js";
 import { createBrowserPlayback } from "./browser-playback.js";
+import { appendGeneralMidiPrograms } from "./gm-programs.js";
+import type { createMixerSynth } from "./gm-audio.js";
 
 type Voice = {
     gain: GainNode;
@@ -17,7 +19,7 @@ interface Track {
     index: number;
     level: HTMLInputElement;
     filter: HTMLInputElement;
-    waveform: HTMLSelectElement;
+    instrument: HTMLSelectElement;
     mute: HTMLInputElement;
     pan: HTMLInputElement;
     attack: HTMLInputElement;
@@ -40,6 +42,8 @@ interface AudioGraph {
     vibrato: GainNode;
     piano?: { note: number; buffer: AudioBuffer }[];
     loadingPiano?: boolean;
+    mixer?: Awaited<ReturnType<typeof createMixerSynth>>;
+    loadingMixer?: boolean;
 }
 
 const midiDebugger = createDebugger();
@@ -53,7 +57,9 @@ const status = requiredElement("#status", HTMLElement);
 const pitchDisplay = requiredElement("#pitch", HTMLElement);
 const modDisplay = requiredElement("#modulation", HTMLElement);
 const pianoStatus = requiredElement("#piano-status", HTMLElement);
+const mixerStatus = requiredElement("#mixer-instrument-status", HTMLElement);
 const waveforms = ["sine", "triangle", "sawtooth", "square"] as const;
+const gmPrefix = "gm:";
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 
 const tracks: Track[] = ["Live keyboard", "Song playback"].map((name, index) => {
@@ -64,26 +70,30 @@ const tracks: Track[] = ["Live keyboard", "Song playback"].map((name, index) => 
     const input = (key: string) => requiredElement(`[data-control="${key}"]`, HTMLInputElement, row);
     const track: Track = {
         index, level: input("level"), filter: input("filter"),
-        waveform: requiredElement('[data-control="waveform"]', HTMLSelectElement, row), mute: input("mute"),
+        instrument: requiredElement('[data-control="instrument"]', HTMLSelectElement, row), mute: input("mute"),
         pan: input("pan"), attack: input("attack"), release: input("release"),
         resonance: input("resonance"), octave: input("octave"),
         notes: requiredElement("output", HTMLOutputElement, row), voices: new Map(), activeNotes: new Map(),
     };
-    track.waveform.value = "piano";
-    let previousInstrument = track.waveform.value;
-    for (const input of row.querySelectorAll("input, select")) {
+    appendGeneralMidiPrograms(track.instrument, gmPrefix);
+    track.instrument.value = "piano";
+    let previousInstrument = track.instrument.value;
+    for (const input of row.querySelectorAll("input")) {
         input.addEventListener("input", () => setMix(track));
     }
-    track.waveform.addEventListener("input", () => {
-        const instrument = track.waveform.value;
+    track.instrument.addEventListener("input", () => {
+        const instrument = track.instrument.value;
         if (instrument === previousInstrument) return;
-        if (audio && instrument === "piano") void loadPiano(audio);
-        if (audio && (instrument === "piano" || previousInstrument === "piano")) {
-            for (const voice of track.voices.values()) releaseVoice(voice, audio.context.currentTime, 0.012);
-            track.voices.clear();
-            playNotes(track, track.activeNotes);
-        }
+        const changesSource = [instrument, previousInstrument].some(value => value === "piano" || value.startsWith(gmPrefix));
         previousInstrument = instrument;
+        if (audio && instrument === "piano") void loadPiano(audio);
+        if (audio && instrument.startsWith(gmPrefix)) void loadMixerInstruments(audio);
+        if (audio && changesSource) {
+            releaseTrackVoices(track, audio.context.currentTime);
+            playNotes(track, track.activeNotes);
+        } else {
+            setMix(track);
+        }
     });
     requiredElement("#tracks", HTMLElement).append(row);
     return track;
@@ -91,13 +101,20 @@ const tracks: Track[] = ["Live keyboard", "Song playback"].map((name, index) => 
 
 let audio: AudioGraph | undefined;
 let bend = 0;
+let wheelPitch = 8192;
+let wheelModulation = 0;
 let device: BluetoothDevice | undefined;
 let characteristic: BluetoothRemoteGATTCharacteristic | undefined;
 let hardware: number[] = [];
 let hardwareExtra: number[] = [];
 
 function waveform(track: Track): OscillatorType {
-    return waveforms.find(option => option === track.waveform.value) ?? (track.index ? "sine" : "triangle");
+    return waveforms.find(option => option === track.instrument.value) ?? (track.index ? "sine" : "triangle");
+}
+
+function mixerProgram(track: Track) {
+    const value = track.instrument.value;
+    return value.startsWith(gmPrefix) ? Number(value.slice(gmPrefix.length)) : undefined;
 }
 
 function setMix(track: Track) {
@@ -119,6 +136,7 @@ function setMix(track: Track) {
             voice.source.frequency.setTargetAtTime(440 * pitchRatio(pitch, 69), now, 0.012);
         }
     }
+    if (audio.mixer && mixerProgram(track) !== undefined) playNotes(track, track.activeNotes);
 }
 
 function transposedNote(track: Track, note: number) {
@@ -157,7 +175,32 @@ async function loadPiano(graph: AudioGraph) {
     }
 }
 
-async function configureAudio(preloadPiano = true) {
+async function loadMixerInstruments(graph: AudioGraph) {
+    if (graph.mixer || graph.loadingMixer) return;
+    const outputs = tracks.map(track => track.nodes?.lowpass);
+    if (!outputs.every(output => output !== undefined)) return;
+    graph.loadingMixer = true;
+    mixerStatus.hidden = false;
+    mixerStatus.textContent = "Loading General MIDI instruments…";
+    try {
+        const { createMixerSynth } = await import("./gm-audio.js");
+        graph.mixer = await createMixerSynth(outputs);
+        graph.mixer[0].wheels(wheelPitch, wheelModulation);
+        for (const track of tracks) {
+            if (mixerProgram(track) === undefined) continue;
+            releaseTrackVoices(track, graph.context.currentTime);
+            playNotes(track, track.activeNotes);
+        }
+        mixerStatus.hidden = true;
+    } catch (error) {
+        mixerStatus.textContent = "General MIDI instruments are unavailable. Those tracks will use synth sounds.";
+        console.warn("MIDI Orbit could not load the Mixer instruments", error);
+    } finally {
+        graph.loadingMixer = false;
+    }
+}
+
+async function configureAudio(preloadBoardInstruments = true) {
     if (!audio) {
         const context = new AudioContext({ latencyHint: "interactive" });
         const master = context.createGain();
@@ -186,7 +229,10 @@ async function configureAudio(preloadPiano = true) {
     }
     const graph = audio;
     const ready = graph.context.resume();
-    if (preloadPiano && tracks.some(track => track.waveform.value === "piano")) void loadPiano(graph);
+    if (preloadBoardInstruments) {
+        if (tracks.some(track => track.instrument.value === "piano")) void loadPiano(graph);
+        if (tracks.some(track => mixerProgram(track) !== undefined)) void loadMixerInstruments(graph);
+    }
     await ready;
     return graph;
 }
@@ -208,11 +254,16 @@ function releaseVoice(voice: Voice, now: number, release: number) {
     voice.source.stop(now + release * 6);
 }
 
+function releaseTrackVoices(track: Track, now: number) {
+    for (const voice of track.voices.values()) releaseVoice(voice, now, 0.012);
+    track.voices.clear();
+}
+
 function createVoice(track: Track, graph: AudioGraph, note: number): Voice {
     const { context, piano } = graph;
     const gain = context.createGain();
     const pitch = transposedNote(track, note);
-    if (track.waveform.value === "piano" && piano) {
+    if (track.instrument.value === "piano" && piano) {
         const sample = piano.reduce((nearest, candidate) =>
             Math.abs(candidate.note - pitch) < Math.abs(nearest.note - pitch) ? candidate : nearest);
         const source = context.createBufferSource();
@@ -228,6 +279,14 @@ function createVoice(track: Track, graph: AudioGraph, note: number): Voice {
 
 function playNotes(track: Track, notes: ReadonlyMap<number, number>) {
     if (!audio || !track.nodes) return;
+    const channel = audio.mixer?.[track.index];
+    const program = mixerProgram(track);
+    channel?.select(program);
+    if (channel && program !== undefined) {
+        channel.controls(Number(track.octave.value), Number(track.attack.value), Number(track.release.value));
+        channel.notes(notes);
+        return;
+    }
     const { context, vibrato } = audio;
     const now = context.currentTime;
     for (const [note, voice] of track.voices) {
@@ -269,6 +328,11 @@ function playNotes(track: Track, notes: ReadonlyMap<number, number>) {
 
 function setWheels(pitch: number, modulation: number) {
     if (!audio) return;
+    if (pitch !== wheelPitch || modulation !== wheelModulation) {
+        wheelPitch = pitch;
+        wheelModulation = modulation;
+        audio.mixer?.[0].wheels(pitch, modulation);
+    }
     const now = audio.context.currentTime;
     const nextBend = (pitch - 8192) * 200 / (pitch < 8192 ? 8192 : 8191);
     if (bend !== nextBend) {
@@ -301,8 +365,11 @@ function applyHardware(
     sliders.forEach((slider, index) => {
         const value = data.getUint8(index + offset);
         if (value < 128 && value !== previous[index]) {
-            if (slider.matches('[data-control="waveform"]')) {
-                slider.value = waveforms[value >> 5];
+            if (slider.matches('[data-control="instrument"]')) {
+                // A reconnect snapshot can contain an old knob position.
+                if (previous[index] !== undefined || !slider.value.startsWith(gmPrefix)) {
+                    slider.value = waveforms[value >> 5];
+                }
             } else if (slider.matches('[data-control="octave"]')) {
                 slider.value = String(Math.floor(value * 5 / 128) - 2);
             } else {
@@ -324,7 +391,7 @@ function receive() {
         return;
     }
     if (data.byteLength === 13 && data.getUint8(0) === 2) {
-        const sliders = (["pan", "attack", "release", "resonance", "waveform", "octave"] as const)
+        const sliders = (["pan", "attack", "release", "resonance", "instrument", "octave"] as const)
             .flatMap(key => tracks.map(track => track[key]));
         applyHardware(sliders, data, 1, hardwareExtra);
         midiDebugger.controls(data, true);

@@ -26,6 +26,7 @@
     .track { border: 1px solid #2a3953; border-radius: 12px; padding: 16px; }
     .track h2 { margin: 0; font-size: 1.1rem; }
     .track label { margin: 12px 0; }
+    .track select { min-width: 0; text-overflow: ellipsis; }
     summary { cursor: pointer; }
     .track input[type="checkbox"] { flex: none; }
     select { font: inherit; background: #18233a; color: inherit; border: 1px solid #435677; border-radius: 5px; }
@@ -52,6 +53,7 @@
     </div>
     <div class="tracks" id="tracks"></div>
     <p id="piano-status" role="status" hidden></p>
+    <p id="mixer-instrument-status" role="status" hidden></p>
     <small><a href="./samples/piano/credits.txt">Piano sample credits</a></small>
     <template id="track-template">
       <section class="track">
@@ -59,12 +61,14 @@
         <label>Level <input data-control="level" type="range" min="0" max="127" value="105"></label>
         <label>Filter <input data-control="filter" type="range" min="0" max="127" value="127"></label>
         <label>Instrument
-          <select data-control="waveform">
-            <option value="piano">Grand piano</option>
-            <option value="triangle">Triangle</option>
-            <option value="sine">Sine</option>
-            <option value="sawtooth">Saw</option>
-            <option value="square">Square</option>
+          <select data-control="instrument">
+            <option value="piano">Grand piano (Yamaha C5)</option>
+            <optgroup label="Synth waveforms">
+              <option value="triangle">Triangle</option>
+              <option value="sine">Sine</option>
+              <option value="sawtooth">Saw</option>
+              <option value="square">Square</option>
+            </optgroup>
           </select>
         </label>
         <details>

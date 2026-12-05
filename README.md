@@ -158,9 +158,10 @@ same two files over trusted HTTPS and use a compatible browser.
 
 The app uses a custom BLE GATT service and mixes **Live keyboard** and
 **Song playback** independently. Both tracks default to a sampled Yamaha C5
-grand piano. Use each track's **Instrument** menu to choose the piano or one
-of the four synth waveforms. Both use the existing mixer, envelope, and
-octave controls. The same note can sound on both tracks, with independent
+grand piano. Use each track's **Instrument** menu to choose from the
+Yamaha C5, four synth waveforms, and all 128 General MIDI instruments.
+Each track has its own mixer, envelope, and octave controls. The same
+note can sound on both tracks, with independent
 note release and sustain. Piano tracks use the original synth sound while
 the app loads the samples and if the samples are unavailable. Once the app
 is cached, the piano samples are available offline.

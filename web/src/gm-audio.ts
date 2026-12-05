@@ -16,8 +16,7 @@ async function loadSoundBank() {
     return data;
 }
 
-export async function createGeneralMidi(output: AudioNode) {
-    const { context } = output;
+async function createSynth(context: BaseAudioContext, connect: (synth: WorkletSynthesizer) => void) {
     if (!context.audioWorklet) throw new Error("Browser playback requires AudioWorklet over HTTPS or localhost.");
     const [bank] = await Promise.all([
         loadSoundBank(),
@@ -25,15 +24,78 @@ export async function createGeneralMidi(output: AudioNode) {
     ]);
     const synth = new WorkletSynthesizer(context, { decodedSampleBudget: 48 * 1024 * 1024 });
     try {
-        synth.connect(output);
+        connect(synth);
         await synth.isReady;
         await synth.soundBankManager.addSoundBank(bank, "GeneralUser GS");
     } catch (error) {
         synth.destroy();
         throw error;
     }
-    const presets = synth.presetList.filter(patch => !patch.isDrum && patch.bankMSB === 0 && patch.bankLSB === 0)
-        .sort((first, second) => first.program - second.program);
+    return synth;
+}
+
+export async function createMixerSynth(outputs: readonly AudioNode[]) {
+    // Board tracks have their own outputs and remain independent of the file sequencer.
+    const synth = await createSynth(outputs[0].context, synth => {
+        outputs.forEach((output, channel) => synth.connectChannel(output, channel));
+    });
+    synth.setSystemParameter("effectsEnabled", false);
+    return outputs.map((_, channel) => {
+        const part = synth.midiChannels[channel];
+        let selectedProgram: number | undefined;
+        let lastOctave = 0;
+        let lastAttack = 64;
+        let lastRelease = 64;
+        const sounding = new Set<number>();
+        return {
+            select(program: number | undefined) {
+                if (selectedProgram === program) return;
+                if (selectedProgram !== undefined) synth.controllerChange(channel, 120, 0);
+                sounding.clear();
+                selectedProgram = program;
+                if (program !== undefined) synth.programChange(channel, program);
+            },
+            controls(octave: number, attack: number, release: number) {
+                if (octave !== lastOctave) {
+                    part.setSystemParameter("keyShift", octave * 12);
+                    sounding.clear();
+                    lastOctave = octave;
+                }
+                // Start with the patch's own envelope at the Mixer defaults.
+                const nextAttack = 64 + Math.round(attack * 63 / 127);
+                const nextRelease = Math.max(0, 64 + Math.round((release - 14) * 63 / 113));
+                if (nextAttack !== lastAttack) {
+                    synth.controllerChange(channel, 73, nextAttack);
+                    lastAttack = nextAttack;
+                }
+                if (nextRelease !== lastRelease) {
+                    synth.controllerChange(channel, 72, nextRelease);
+                    lastRelease = nextRelease;
+                }
+            },
+            wheels(pitch: number, modulation: number) {
+                synth.pitchWheel(channel, pitch);
+                synth.controllerChange(channel, 1, modulation);
+            },
+            notes(notes: ReadonlyMap<number, number>) {
+                for (const note of sounding) {
+                    if (!notes.has(note)) {
+                        synth.noteOff(channel, note);
+                        sounding.delete(note);
+                    }
+                }
+                for (const [note, velocity] of notes) {
+                    if (sounding.has(note)) continue;
+                    synth.noteOn(channel, note, velocity);
+                    sounding.add(note);
+                }
+            },
+        };
+    });
+}
+
+export async function createGeneralMidi(output: AudioNode) {
+    const synth = await createSynth(output.context, synth => synth.connect(output));
     const sequencer = new Sequencer(synth, { skipToFirstNoteOn: false });
     sequencer.eventHandler.timeDelay = 0;
     sequencer.loopCount = 0;
@@ -51,7 +113,6 @@ export async function createGeneralMidi(output: AudioNode) {
 
     return {
         sequencer,
-        presets,
         async load(binary: ArrayBuffer, fileName: string) {
             stopPreview();
             const song = await new Promise<MIDIData>((resolve, reject) => {
