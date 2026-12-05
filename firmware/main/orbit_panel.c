@@ -1,18 +1,21 @@
 #include "orbit_panel.h"
 
 #include "driver/gpio.h"
-#include "driver/i2c.h"
+#include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_ops.h"
+#include "esp_log.h"
 #include "esp_lcd_panel_rgb.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-enum { LCD_RESET = 1 << 0, LCD_CS = 1 << 2, EXPANDER_ADDRESS = 0x20 };
+enum { LCD_RESET = 1 << 0, TOUCH_RESET = 1 << 1, LCD_CS = 1 << 2,
+       EXPANDER_ADDRESS = 0x20, TOUCH_ADDRESS = 0x15 };
 
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t scanout_finished;
+static i2c_master_dev_handle_t touch;
 
 static const struct {
     uint8_t command;
@@ -62,28 +65,33 @@ static const struct {
     { 0x29, 0, { 0 }, 0 },
 };
 
-static void expander_write(uint8_t reg, uint8_t value)
+static void expander_write(i2c_master_dev_handle_t expander, uint8_t reg, uint8_t value)
 {
     const uint8_t payload[] = { reg, value };
-    ESP_ERROR_CHECK(i2c_master_write_to_device(I2C_NUM_0, EXPANDER_ADDRESS, payload,
-                                               sizeof(payload), pdMS_TO_TICKS(250)));
+    ESP_ERROR_CHECK(i2c_master_transmit(expander, payload, sizeof(payload), 250));
 }
 
 static void panel_registers_init(void)
 {
-    const i2c_config_t i2c = {
-        .mode = I2C_MODE_MASTER, .sda_io_num = 15, .scl_io_num = 7,
-        .master.clk_speed = 400000,
+    const i2c_master_bus_config_t i2c = {
+        .i2c_port = I2C_NUM_0, .clk_source = I2C_CLK_SRC_DEFAULT,
+        .sda_io_num = 15, .scl_io_num = 7, .glitch_ignore_cnt = 7,
     };
-    ESP_ERROR_CHECK(i2c_param_config(I2C_NUM_0, &i2c));
-    ESP_ERROR_CHECK(i2c_driver_install(I2C_NUM_0, I2C_MODE_MASTER, 0, 0, 0));
+    const i2c_device_config_t expander_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = EXPANDER_ADDRESS, .scl_speed_hz = 400000,
+    };
+    i2c_master_bus_handle_t i2c_bus;
+    i2c_master_dev_handle_t expander;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c, &i2c_bus));
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus, &expander_config, &expander));
 
-    expander_write(1, 0xFF & ~LCD_RESET);
-    expander_write(3, 0xFF & ~(LCD_RESET | LCD_CS));
+    expander_write(expander, 1, 0xFF & ~(LCD_RESET | TOUCH_RESET));
+    expander_write(expander, 3, 0xFF & ~(LCD_RESET | TOUCH_RESET | LCD_CS));
     vTaskDelay(pdMS_TO_TICKS(20));
-    expander_write(1, 0xFF);
+    expander_write(expander, 1, 0xFF);
     vTaskDelay(pdMS_TO_TICKS(60));
-    expander_write(1, 0xFF & ~LCD_CS);
+    expander_write(expander, 1, 0xFF & ~LCD_CS);
     vTaskDelay(pdMS_TO_TICKS(60));
 
     const spi_bus_config_t bus = {
@@ -110,9 +118,24 @@ static void panel_registers_init(void)
             vTaskDelay(pdMS_TO_TICKS(init_commands[i].delay_ms));
         }
     }
-    expander_write(1, 0xFF);
+    expander_write(expander, 1, 0xFF);
     ESP_ERROR_CHECK(spi_bus_remove_device(spi));
     ESP_ERROR_CHECK(spi_bus_free(SPI2_HOST));
+    ESP_ERROR_CHECK(i2c_master_bus_rm_device(expander));
+    const i2c_device_config_t touch_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = TOUCH_ADDRESS, .scl_speed_hz = 100000,
+    };
+    // The display can still be operated through MIDI Orbit or UART if touch is absent.
+    if (i2c_master_probe(i2c_bus, TOUCH_ADDRESS, 20) == ESP_OK &&
+        i2c_master_bus_add_device(i2c_bus, &touch_config, &touch) == ESP_OK) {
+        const uint8_t keep_awake[] = {0xfe, 0xff};
+        if (i2c_master_transmit(touch, keep_awake, sizeof(keep_awake), 20) == ESP_OK) return;
+        i2c_master_bus_rm_device(touch);
+        touch = NULL;
+    }
+    ESP_LOGW("orbit", "Touch controller unavailable");
+    ESP_ERROR_CHECK(i2c_del_master_bus(i2c_bus));
 }
 
 static bool frame_end(esp_lcd_panel_handle_t handle,
@@ -133,7 +156,7 @@ void orbit_panel_init(uint16_t *frames[2])
 
     const esp_lcd_rgb_panel_config_t config = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
-        .data_width = 16, .psram_trans_align = 64, .num_fbs = 2,
+        .data_width = 16, .dma_burst_size = 64, .num_fbs = 2,
         // Feed the LCD DMA from internal RAM while the renderer writes to PSRAM.
         .bounce_buffer_size_px = 10 * ORBIT_SIZE,
         .disp_gpio_num = -1, .pclk_gpio_num = 41, .vsync_gpio_num = 39,
@@ -150,7 +173,7 @@ void orbit_panel_init(uint16_t *frames[2])
     scanout_finished = xSemaphoreCreateBinary();
     ESP_ERROR_CHECK(scanout_finished ? ESP_OK : ESP_ERR_NO_MEM);
     const esp_lcd_rgb_panel_event_callbacks_t callbacks = {
-        .on_bounce_frame_finish = frame_end,
+        .on_frame_buf_complete = frame_end,
     };
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(panel, &callbacks,
                                                               scanout_finished));
@@ -168,4 +191,23 @@ void orbit_panel_show(const uint16_t *frame)
     // Wait for the LCD driver to latch the new frame and finish reading it.
     xSemaphoreTake(scanout_finished, portMAX_DELAY);
     xSemaphoreTake(scanout_finished, portMAX_DELAY);
+}
+
+
+bool orbit_panel_has_touch(void)
+{
+    return touch != NULL;
+}
+
+bool orbit_panel_touch(int *x, int *y)
+{
+    if (!touch) return false;
+    const uint8_t start = 2; // CST820 contact count followed by X and Y.
+    uint8_t data[5];
+    if (i2c_master_transmit(touch, &start, 1, 10) != ESP_OK ||
+        i2c_master_receive(touch, data, sizeof(data), 10) != ESP_OK ||
+        !(data[0] & 15) || (data[1] >> 6) == 1) return false;
+    *x = ((data[1] & 15) << 8) | data[2];
+    *y = ((data[3] & 15) << 8) | data[4];
+    return *x < ORBIT_SIZE && *y < ORBIT_SIZE;
 }

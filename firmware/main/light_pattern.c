@@ -101,7 +101,7 @@ light_color_t light_pattern_pixel(const light_pattern_t *pattern, light_mode_t m
         if (step == playhead) return color ? color : LIGHT_WHITE;
         return color ? dim(color, true) : LIGHT_OFF;
     }
-    if (mode == LIGHT_OCTAVES || mode == LIGHT_DISABLED) return LIGHT_OFF;
+    if (mode == LIGHT_OCTAVES || mode == LIGHT_DISABLED || mode == LIGHT_SCREEN) return LIGHT_OFF;
 
     const unsigned capacity = sizeof(pattern->hits) / sizeof(pattern->hits[0]);
     light_color_t edge = LIGHT_OFF;

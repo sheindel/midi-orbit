@@ -377,6 +377,8 @@ static void send_key_lights(void)
 
     int64_t now = esp_timer_get_time();
     const uint8_t palette[] = { 0, 5, PAD_GREEN, 45, 3, 6, 22, 46, 6, 23, 47 };
+    uint8_t screen_colors[12] = {0};
+    if (light_mode == LIGHT_SCREEN) orbit_pad_colors(screen_colors);
     unsigned count = 0;
     for (unsigned position = 0; position < PAD_COUNT && count < max_packets; ++position) {
         unsigned pad = pad_notes[position] - PAD_FIRST;
@@ -389,7 +391,8 @@ static void send_key_lights(void)
         if (light_mode == LIGHT_OCTAVES) {
             color = now < key_lights[pad].accent_until ? LIGHT_WHITE : key_lights[pad].color;
         }
-        uint8_t value = palette[color];
+        uint8_t value = light_mode == LIGHT_SCREEN ?
+                        (position < sizeof(screen_colors) ? screen_colors[position] : 0) : palette[color];
         if (value == key_lights[pad].sent_color) continue;
         encode(output->data_buffer + count * 4, 1, 0x9f, pad_notes[position], value);
         ++count;

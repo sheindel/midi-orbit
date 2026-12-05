@@ -5,6 +5,8 @@
 
 void midi_engine_start(void);
 void midi_engine_wake(void);
+bool midi_engine_display(unsigned scene);
+bool midi_engine_looper(bool record);
 void midi_engine_input(const uint8_t packet[4], bool launchkey);
 void midi_engine_disconnect(void);
 bool midi_usb_enqueue(const uint8_t message[3]);

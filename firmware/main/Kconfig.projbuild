@@ -1,0 +1,8 @@
+menu "MIDI Orbit diagnostics"
+config ORBIT_KEYBOARD_BENCHMARK
+    bool "Log keyboard visualization timing and available memory"
+    default n
+    help
+        Report completed frame rate, maximum drawing time and available
+        internal and external heap over ten-second keyboard view windows.
+endmenu

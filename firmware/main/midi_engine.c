@@ -45,11 +45,12 @@ typedef struct {
 } stats_t;
 
 static const char *TAG = "midi_engine";
-static QueueHandle_t incoming;
+static QueueHandle_t incoming, looper_commands;
 static TaskHandle_t engine_task;
 static esp_timer_handle_t wake_timer;
 static atomic_uint generation;
 static atomic_uint dropped;
+static atomic_uint requested_scene;
 static channel_t channels[SOURCES][CHANNELS];
 static uint8_t sounding[NOTES];
 static uint8_t track_notes[SOURCES][NOTES];
@@ -61,7 +62,7 @@ static midi_ble_controls_t controls = {
 static uint8_t simulated_pixels[PIXEL_COUNT];
 static stats_t stats;
 static bool report_pending;
-static bool static_screen;
+static bool static_screen, animate_playback, looping_take;
 static unsigned stress_phase;
 static bool repeat_song;
 static bool stream_playing;
@@ -81,13 +82,21 @@ static void wake(void *arg)
 void midi_engine_input(const uint8_t packet[4], bool launchkey)
 {
     unsigned cable = packet[0] >> 4;
+    if (!cable && packet[0] == 0x0f && packet[1] == 0xf8) {
+        orbit_clock(esp_timer_get_time());
+        return;
+    }
     // Transport may arrive on the performance or InControl cable.
     bool transport = launchkey && cable <= 1 && packet[1] >> 4 == 11 &&
                      packet[2] >= 114 && packet[2] <= 117;
-    if ((cable && !transport) || (packet[0] & 15) != (packet[1] >> 4) ||
+    if ((packet[0] & 15) != (packet[1] >> 4) ||
         packet[1] < 0x80 || packet[1] >= 0xf0 || packet[2] >= 128 || packet[3] >= 128) {
         return;
     }
+    if (!cable || (launchkey && cable == 1)) {
+        orbit_surface_input(packet[1], packet[2], packet[3]);
+    }
+    if (cable && !transport) return;
     live_event_t event = {
         .at_us = esp_timer_get_time(), .generation = atomic_load(&generation), .transport = transport
     };
@@ -101,11 +110,12 @@ void midi_engine_input(const uint8_t packet[4], bool launchkey)
 
 void midi_engine_disconnect(void)
 {
+    orbit_surface_clear();
     atomic_fetch_add(&generation, 1);
     wake(NULL);
 }
 
-static void refresh_note(unsigned note)
+static void refresh_note(unsigned note, unsigned strike, bool live, int64_t at_us)
 {
     uint8_t velocity = 0;
     for (unsigned source = 0; source < SOURCES; ++source) {
@@ -121,17 +131,17 @@ static void refresh_note(unsigned note)
             velocity = peak;
         }
     }
-    if (!!sounding[note] != !!velocity) {
-        const uint8_t visual[] = { 0x09, 0x90, note, velocity };
-        orbit_midi_packet(visual);
+    if (strike || sounding[note] != velocity) {
+        orbit_note(note, velocity, strike, live, at_us);
     }
     sounding[note] = velocity;
 }
 
 static void refresh_all(void)
 {
+    int64_t now = esp_timer_get_time();
     for (unsigned note = 0; note < NOTES; ++note) {
-        refresh_note(note);
+        refresh_note(note, 0, false, now);
     }
 }
 
@@ -162,7 +172,7 @@ static void live_control(unsigned kind, unsigned number, unsigned value)
     }
 }
 
-static void route(unsigned source, const uint8_t message[3])
+static void route(unsigned source, const uint8_t message[3], int64_t at_us)
 {
     unsigned kind = message[0] >> 4;
     unsigned number = message[1];
@@ -171,16 +181,19 @@ static void route(unsigned source, const uint8_t message[3])
 
     if (source == LIVE) {
         live_control(kind, number, value);
+        if (kind == 14 || (kind == 11 && (number == 1 || number == 121))) {
+            orbit_controls((controls.bend_high << 7 | controls.bend_low) - 8192, controls.modulation);
+        }
     }
     if (kind == 9 && value) {
         channel->down[number] = value;
         channel->sounding[number] = value;
-        refresh_note(number);
+        refresh_note(number, value, source == LIVE, at_us);
     } else if (kind == 8 || kind == 9) {
         channel->down[number] = 0;
         if (!channel->sustain) {
             channel->sounding[number] = 0;
-            refresh_note(number);
+            refresh_note(number, 0, source == LIVE, at_us);
         }
     } else if (kind == 11 && number == 120) {
         memset(channel->down, 0, sizeof(channel->down));
@@ -196,18 +209,11 @@ static void route(unsigned source, const uint8_t message[3])
             memcpy(channel->sounding, channel->down, sizeof(channel->down));
             refresh_all();
         }
-    } else if (source == LIVE && (kind == 14 || (kind == 11 && number == 1))) {
-        const uint8_t visual[] = { kind, message[0], number, value };
-        orbit_midi_packet(visual);
     }
 }
 
-static void stop_song(void)
+static void release_playback_notes(void)
 {
-    song_start = 0;
-    stream_playing = false;
-    midi_songs_release();
-    song_index = 0;
     memset(channels[PLAYBACK], 0, sizeof(channels[PLAYBACK]));
     refresh_all();
     if (song_channels && midi_usb_available()) {
@@ -225,6 +231,15 @@ static void stop_song(void)
         }
     }
     song_channels = 0;
+}
+
+static void stop_song(void)
+{
+    song_start = 0;
+    stream_playing = looping_take = false;
+    song_index = 0;
+    midi_songs_release();
+    release_playback_notes();
     orbit_set_mode(static_screen, false);
 }
 
@@ -244,8 +259,41 @@ static void start_demo(int64_t now)
     stress_phase = 0;
     midi_stream_cancel();
     stop_song();
-    static_screen = true;
+    static_screen = !animate_playback;
     play_song(now);
+}
+
+static void update_looper(unsigned command, int64_t now)
+{
+    take_status_t status = midi_songs_take_status();
+    if (command == SONG_RECORD || status == TAKE_EMPTY) {
+        if (status != TAKE_RECORDING) {
+            if (status == TAKE_LOOPING) stop_song();
+            midi_songs_write((const uint8_t[]){SONG_RECORD}, 1);
+        }
+    } else if (status == TAKE_LOOPING) {
+        stop_song();
+    } else {
+        if (status == TAKE_RECORDING) midi_songs_write((const uint8_t[]){SONG_FINISH}, 1);
+        if (midi_songs_take_status() != TAKE_READY) return;
+        stress_phase = 0;
+        midi_stream_cancel();
+        stop_song();
+        song_events = midi_songs_loop(&song_count, &song_duration);
+        if (!song_events) return;
+        looping_take = true;
+        song_start = now;
+        orbit_set_mode(static_screen, true);
+    }
+}
+
+static void select_scene(orbit_scene_t scene)
+{
+    static_screen = scene == ORBIT_STATUS;
+    animate_playback = !static_screen;
+    orbit_select(scene);
+    orbit_set_mode(static_screen, song_start != 0 || stream_playing);
+    ESP_LOGI(TAG, "Display: %s", orbit_scene_name(scene));
 }
 
 static void transport_button(unsigned control, int64_t now)
@@ -276,7 +324,7 @@ static bool dispatch_song_event(const song_event_t *event, unsigned late)
     ++stats.song_events;
     unsigned kind = event->message[0] >> 4;
     stats.song_note_offs += kind == 8 || (kind == 9 && !event->message[2]);
-    route(PLAYBACK, event->message);
+    route(PLAYBACK, event->message, esp_timer_get_time());
     if (midi_usb_available()) {
         if (!midi_usb_enqueue(event->message)) {
             ++stats.tx_drops;
@@ -299,9 +347,9 @@ static int64_t update_stream(int64_t now)
         case STREAM_STARTED:
             stress_phase = 0;
             stop_song();
-            static_screen = true;
+            static_screen = !animate_playback;
             stream_playing = true;
-            orbit_set_mode(true, true);
+            orbit_set_mode(static_screen, true);
             break;
         case STREAM_RELEASE:
             stop_song();
@@ -337,9 +385,13 @@ static void update_song(int64_t now)
     }
     if (now >= song_start + song_duration) {
         int64_t next = song_start + song_duration;
-        stop_song();
-        if (stress_phase || repeat_song) {
-            play_song(next);
+        if (looping_take) {
+            release_playback_notes();
+            song_start = next;
+            song_index = 0;
+        } else {
+            stop_song();
+            if (stress_phase || repeat_song) play_song(next);
         }
     }
 }
@@ -395,14 +447,31 @@ static void console(int64_t now)
             transport_button(114, now);
             break;
         case 'v':
-            static_screen = !static_screen;
-            orbit_set_mode(static_screen, song_start != 0 || stream_playing);
+            select_scene(static_screen ? orbit_selected() : ORBIT_STATUS);
+            break;
+        case ']':
+            select_scene(orbit_selected() == ORBIT_LOOPER ? ORBIT_KEYBOARD :
+                         (orbit_selected() + 1) % ORBIT_SCENE_COUNT);
+            break;
+        case '[':
+            select_scene(orbit_selected() == ORBIT_KEYBOARD ? ORBIT_LOOPER :
+                         (orbit_selected() + ORBIT_SCENE_COUNT - 1) % ORBIT_SCENE_COUNT);
+            break;
+        case 'c':
+            orbit_reset_view();
+            break;
+        case 'l':
+            update_looper(SONG_PLAY, now);
+            break;
+        case 'r':
+            update_looper(SONG_RECORD, now);
             break;
         case 'b':
             midi_stream_cancel();
             stop_song();
             reset_metrics();
             static_screen = false;
+            orbit_select(ORBIT_DIAL);
             stress_phase = 1;
             stress_deadline = now + STRESS_PHASE_US;
             play_song(now);
@@ -430,7 +499,8 @@ static void engine(void *arg)
             controls.bend_low = 0;
             controls.bend_high = 64;
             controls.modulation = 0;
-            orbit_reset_controls();
+            orbit_controls(0, 0);
+            orbit_clear_clock();
             refresh_all();
         }
         unsigned waiting = uxQueueMessagesWaiting(incoming);
@@ -453,7 +523,7 @@ static void engine(void *arg)
                 }
             } else {
                 midi_songs_record(&event.packet[1], event.at_us);
-                route(LIVE, &event.packet[1]);
+                route(LIVE, &event.packet[1], event.at_us);
             }
         }
         now = esp_timer_get_time();
@@ -461,6 +531,10 @@ static void engine(void *arg)
             console(now);
             next_console = now + 10000;
         }
+        unsigned display = atomic_exchange(&requested_scene, 0);
+        if (display) select_scene(display - 1);
+        uint8_t loop;
+        if (xQueueReceive(looper_commands, &loop, 0) == pdTRUE) update_looper(loop, now);
         unsigned command = midi_songs_command();
         if (command == SONG_PLAY) start_demo(now);
         if (command == SONG_STOP) transport_button(114, now);
@@ -502,14 +576,31 @@ void midi_engine_wake(void)
     if (engine_task) wake(NULL);
 }
 
+bool midi_engine_display(unsigned scene)
+{
+    if (scene >= ORBIT_SCENE_COUNT) return false;
+    atomic_store(&requested_scene, scene + 1);
+    midi_engine_wake();
+    return true;
+}
+
+bool midi_engine_looper(bool record)
+{
+    uint8_t command = record ? SONG_RECORD : SONG_PLAY;
+    if (!looper_commands || xQueueSend(looper_commands, &command, 0) != pdTRUE) return false;
+    midi_engine_wake();
+    return true;
+}
+
 void midi_engine_start(void)
 {
     incoming = xQueueCreate(RX_CAPACITY, sizeof(live_event_t));
-    ESP_ERROR_CHECK(incoming ? ESP_OK : ESP_ERR_NO_MEM);
+    looper_commands = xQueueCreate(4, sizeof(uint8_t));
+    ESP_ERROR_CHECK(incoming && looper_commands ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0));
     const esp_timer_create_args_t timer = { .callback = wake, .name = "midi_clock" };
     ESP_ERROR_CHECK(esp_timer_create(&timer, &wake_timer));
     ESP_ERROR_CHECK(xTaskCreate(engine, "midi_engine", 4096, NULL, 6, &engine_task)
                     == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-    ESP_LOGI(TAG, "UART keys: p play, s stop, v screen, b benchmark, m metrics/pixels");
+    ESP_LOGI(TAG, "UART keys: p play, s stop, v status, [/] displays, c clear, l loop, r record, b benchmark, m metrics");
 }

@@ -2,6 +2,7 @@
 #include "midi_engine.h"
 #include "midi_songs.h"
 #include "midi_stream.h"
+#include "orbit.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -218,6 +219,18 @@ static int access_songs(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctx
     }
     if (length && data[0] == 11) {
         return length == 2 && midi_usb_light_mode(data[1]) ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
+    if (length && data[0] == 12) {
+        return length == 2 && midi_engine_display(data[1]) ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
+    if (length && data[0] == 13) {
+        if (length != 2 || data[1] > 1) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+        return midi_engine_looper(data[1] != 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (length && data[0] == 14) {
+        if (length != 1) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+        orbit_reset_view();
+        return 0;
     }
     if (!midi_songs_write(data, length)) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     midi_engine_wake();

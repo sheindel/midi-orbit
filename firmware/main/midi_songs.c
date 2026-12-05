@@ -20,7 +20,7 @@ static song_t take;
 static SemaphoreHandle_t lock;
 static int published = -1, staging = -1, active = -1;
 static unsigned expected;
-static bool recording, truncated;
+static bool recording, truncated, looping_take;
 static int64_t record_start;
 static int read_offset = -1;
 static uint16_t take_generation;
@@ -61,7 +61,7 @@ void midi_songs_toggle_recording(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     if (recording) finish_recording();
-    else begin_recording();
+    else if (!looping_take) begin_recording();
     xSemaphoreGive(lock);
 }
 
@@ -130,13 +130,13 @@ bool midi_songs_write(const uint8_t *packet, unsigned length)
             accepted = true;
         }
         break;
-    case 6:
-        if (length == 1 && !recording) {
+    case SONG_RECORD:
+        if (length == 1 && !recording && !looping_take) {
             begin_recording();
             accepted = true;
         }
         break;
-    case 7:
+    case SONG_FINISH:
         if (length == 1) {
             finish_recording();
             accepted = true;
@@ -174,7 +174,7 @@ unsigned midi_songs_read(uint8_t buffer[20])
         read_offset = -1;
     } else {
         buffer[0] = 0;
-        buffer[1] = (recording ? 1 : 0) | (truncated ? 2 : 0) | 4 | 8 | 16 | 32; // LED test, RGB controls, and patterns supported.
+        buffer[1] = (recording ? 1 : 0) | (truncated ? 2 : 0) | 4 | 8 | 16 | 32 | 64; // LEDs, lighting patterns, and display controls.
         buffer[2] = take.count;
         buffer[3] = take.count >> 8;
         put32(buffer + 4, take.duration);
@@ -210,10 +210,35 @@ const song_event_t *midi_songs_play(size_t *count, uint32_t *duration)
     return events;
 }
 
+take_status_t midi_songs_take_status(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    take_status_t status = recording ? TAKE_RECORDING : looping_take ? TAKE_LOOPING :
+                           take.count ? TAKE_READY : TAKE_EMPTY;
+    xSemaphoreGive(lock);
+    return status;
+}
+
+const song_event_t *midi_songs_loop(size_t *count, uint32_t *duration)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const song_event_t *events = NULL;
+    if (!recording && take.count && take.duration) {
+        looping_take = true;
+        *count = take.count;
+        *duration = take.duration;
+        events = take.events;
+    }
+    xSemaphoreGive(lock);
+    if (events) atomic_store(&worst_late, 0);
+    return events;
+}
+
 void midi_songs_release(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     active = -1;
+    looping_take = false;
     xSemaphoreGive(lock);
 }
 

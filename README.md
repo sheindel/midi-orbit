@@ -53,7 +53,7 @@ connector. The test keyboard enumerated through the adapter and sent
 note-on and note-off packets. VBUS was not measured. A keyboard that
 depends on bus power may need a separate protected 5 V host supply.
 
-With ESP-IDF 5.2.2 active, run from the workspace root:
+With ESP-IDF 6.1.1 and CMake 3.22 or later installed, activate ESP-IDF and run from the repository root:
 
 ```sh
 idf.py -C firmware set-target esp32s3
