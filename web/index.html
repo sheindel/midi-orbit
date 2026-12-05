@@ -42,6 +42,7 @@
     <nav class="views" aria-label="App views">
       <a href="#mixer">Mixer</a>
       <a href="#songs">Songs</a>
+      <a href="#display">Display</a>
       <a href="#keyboard">Keyboard</a>
       <a href="#raw-midi">Raw MIDI</a>
     </nav>
@@ -83,6 +84,54 @@
         <output aria-label="Sounding notes">No notes playing</output>
       </section>
     </template>
+    </section>
+    <section id="display-view" hidden>
+      <h2>Board display</h2>
+      <fieldset id="display-controls" disabled>
+        <label>Scene
+          <select id="display-scene">
+            <option value="" disabled selected>Choose a scene</option>
+            <optgroup label="Visualizers">
+              <option value="0">MIDI Orbit</option>
+              <option value="1">Kaleidoscope</option>
+              <option value="2">Particles</option>
+              <option value="3">Chromatic wheel</option>
+              <option value="4">MIDI scope</option>
+              <option value="5">Ripples</option>
+              <option value="6">Constellation</option>
+              <option value="7">Piano roll</option>
+              <option value="16">MIDI paint</option>
+              <option value="17">Fireworks</option>
+            </optgroup>
+            <optgroup label="Music and practice">
+              <option value="8">Circle of fifths</option>
+              <option value="9">Live chords</option>
+              <option value="10">Tonnetz</option>
+              <option value="11">Live notation</option>
+              <option value="12">Velocity</option>
+              <option value="13">Tempo</option>
+              <option value="14">Session</option>
+              <option value="15">Keyboard heatmap</option>
+            </optgroup>
+            <optgroup label="Interactive">
+              <option value="18">Match the note</option>
+              <option value="19">Note memory</option>
+              <option value="20">MIDI looper</option>
+            </optgroup>
+            <option value="21">Static status</option>
+          </select>
+        </label>
+        <div class="trace-toolbar">
+          <button id="display-apply" type="button" disabled>Show on board</button>
+          <button id="display-clear" type="button">Clear visual history</button>
+        </div>
+        <div id="display-loop-controls" class="trace-toolbar" hidden>
+          <button id="display-loop-record" type="button">Record a take</button>
+          <button id="display-loop-toggle" type="button">Finish or toggle loop</button>
+        </div>
+      </fieldset>
+      <p id="display-status" role="status">Connect Bluetooth to control the display.</p>
+      <p>Use the board’s Display menu to switch scenes directly. For matching Launchkey pad colors, set the <a href="#keyboard">Keyboard</a> lighting pattern to Screen colors.</p>
     </section>
     <section id="songs-view" hidden>
       <h2>Songs</h2>
@@ -180,6 +229,7 @@
             <option value="6">Bass and treble</option>
             <option value="7">Note ghosts</option>
             <option value="8">Step sequencer</option>
+            <option value="9">Screen colors</option>
             <option value="3">Off</option>
           </select></label>
           <button type="submit">Set pattern</button>

@@ -378,7 +378,7 @@ export function createDebugger() {
 
     function updateView() {
         const requested = location.hash.slice(1);
-        view = ["mixer", "songs", "keyboard", "raw-midi"].includes(requested) ? requested : "mixer";
+        view = ["mixer", "songs", "display", "keyboard", "raw-midi"].includes(requested) ? requested : "mixer";
         for (const link of links) {
             const selected = link.hash === "#" + view;
             requiredElement(link.hash + "-view", HTMLElement).hidden = !selected;
@@ -429,8 +429,11 @@ export function createDebugger() {
             ledStatus.textContent = test ? "Choose a button to test."
                 : "The board did not report LED test support. Check the firmware and reconnect.";
         },
-        setLightPatternControl(control: ((mode: number) => Promise<void>) | undefined, morePatterns: boolean) {
-            for (const option of patternMode.options) option.disabled = Number(option.value) >= 4 && !morePatterns;
+        setLightPatternControl(control: ((mode: number) => Promise<void>) | undefined, morePatterns: boolean, screenColors: boolean) {
+            for (const option of patternMode.options) {
+                const mode = Number(option.value);
+                option.disabled = mode === 9 ? !screenColors : mode >= 4 && !morePatterns;
+            }
             if (patternMode.selectedOptions[0]?.disabled) patternMode.value = "0";
             setPattern = control;
             patternFields.disabled = !control;

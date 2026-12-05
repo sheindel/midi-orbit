@@ -2,12 +2,18 @@ import { requiredElement } from "./dom.js";
 import { encodeTake, parseMidi, type MidiEvent } from "./midi-file.js";
 
 const characteristicId = "9f4d4662-d310-4bc5-a12b-10a55cae0004";
-const command = { begin: 1, append: 2, commit: 3, play: 4, stop: 5, record: 6, finish: 7, chunk: 8, testLed: 9, rgb: 10, pattern: 11 };
+const command = { begin: 1, append: 2, commit: 3, play: 4, stop: 5, record: 6, finish: 7, chunk: 8, testLed: 9, rgb: 10, pattern: 11, display: 12, looper: 13, clearDisplay: 14 };
 const button = (name: string) => requiredElement("#song-" + name, HTMLButtonElement);
 const status = requiredElement("#songs-status", HTMLElement);
 const timing = requiredElement("#song-timing", HTMLElement);
 const file = requiredElement("#song-file", HTMLInputElement);
 const takeStatus = requiredElement("#take-status", HTMLElement);
+const displayControls = requiredElement("#display-controls", HTMLFieldSetElement);
+const scene = requiredElement("#display-scene", HTMLSelectElement);
+const showScene = requiredElement("#display-apply", HTMLButtonElement);
+const clearDisplay = requiredElement("#display-clear", HTMLButtonElement);
+const loopControls = requiredElement("#display-loop-controls", HTMLElement);
+const displayStatus = requiredElement("#display-status", HTMLElement);
 
 interface BoardStatus {
     recording: boolean;
@@ -15,6 +21,7 @@ interface BoardStatus {
     rgb: boolean;
     patterns: boolean;
     morePatterns: boolean;
+    display: boolean;
     truncated: boolean;
     count: number;
     duration: number;
@@ -35,6 +42,9 @@ export function createSongs() {
     function controls() {
         const unavailable = !characteristic || busy;
         for (const name of ["play", "stop", "record", "refresh"]) button(name).disabled = unavailable;
+        displayControls.disabled = unavailable || !state?.display;
+        showScene.disabled = !scene.value;
+        loopControls.hidden = scene.value !== "20";
         button("upload").disabled = unavailable || !file.files?.length;
         button("download").disabled = unavailable || !state?.count || state.recording;
         button("record").textContent = state?.recording ? "Finish recording" : "Record";
@@ -50,7 +60,7 @@ export function createSongs() {
         const flags = data.getUint8(1);
         state = {
             recording: Boolean(flags & 1),
-            ledTest: Boolean(flags & 4), rgb: Boolean(flags & 8), patterns: Boolean(flags & 16), morePatterns: Boolean(flags & 32), truncated: Boolean(flags & 2),
+            ledTest: Boolean(flags & 4), rgb: Boolean(flags & 8), patterns: Boolean(flags & 16), morePatterns: Boolean(flags & 32), display: Boolean(flags & 64), truncated: Boolean(flags & 2),
             count: data.getUint16(2, true), duration: data.getUint32(4, true),
             uploaded: data.getUint16(8, true), lateness: data.getUint32(10, true), generation: data.getUint16(14, true),
         };
@@ -61,7 +71,7 @@ export function createSongs() {
         return state;
     }
 
-    async function run(action: (target: BluetoothRemoteGATTCharacteristic, write: WriteCommand) => Promise<unknown>) {
+    async function run(action: (target: BluetoothRemoteGATTCharacteristic, write: WriteCommand) => Promise<unknown>, feedback = status) {
         const target = characteristic;
         if (!target || busy) return;
         busy = true;
@@ -72,7 +82,7 @@ export function createSongs() {
                 return target.writeValueWithResponse(Uint8Array.from(values));
             });
         } catch (error) {
-            if (characteristic === target) status.textContent = error instanceof Error ? error.message : "Bluetooth operation failed.";
+            if (characteristic === target) feedback.textContent = error instanceof Error ? error.message : "Bluetooth operation failed.";
         } finally {
             if (characteristic === target) {
                 busy = false;
@@ -196,6 +206,34 @@ export function createSongs() {
         }
     }
 
+    scene.addEventListener("change", controls);
+    showScene.addEventListener("click", () => {
+        if (!state?.display || !scene.value) return;
+        const name = scene.selectedOptions[0].text;
+        void run(async (target, write) => {
+            await write([command.display, Number(scene.value)]);
+            if (target === characteristic) displayStatus.textContent = name + " selected on the board.";
+        }, displayStatus);
+    });
+    clearDisplay.addEventListener("click", () => {
+        if (!state?.display) return;
+        void run(async (target, write) => {
+            await write([command.clearDisplay]);
+            if (target === characteristic) displayStatus.textContent = "Visual history cleared.";
+        }, displayStatus);
+    });
+
+    for (const [name, mode] of [["record", 1], ["toggle", 0]] as const) {
+        requiredElement("#display-loop-" + name, HTMLButtonElement).addEventListener("click", () => {
+            if (!state?.display) return;
+            void run(async (target, write) => {
+                await write([command.looper, mode]);
+                if (target === characteristic) displayStatus.textContent =
+                    mode ? "Record requested. Check the board’s looper." : "Loop action sent to the board.";
+            }, displayStatus);
+        });
+    }
+
     return {
         async connect(service: BluetoothRemoteGATTService) {
             try {
@@ -207,9 +245,11 @@ export function createSongs() {
                 state = undefined;
                 status.textContent = "Song transfer requires the updated MIDI Orbit firmware.";
             }
+            displayStatus.textContent = state?.display ? "Choose a scene to show on the board."
+                : "Update the board firmware to control the display.";
             controls();
             return { ledTest: state?.ledTest === true, rgb: state?.rgb === true, patterns: state?.patterns === true,
-                morePatterns: state?.morePatterns === true };
+                morePatterns: state?.morePatterns === true, screenColors: state?.display === true };
         },
         testLed(button: number, rgb?: readonly [number, number, number]) {
             if (rgb && !state?.rgb) throw new Error("Update the ESP32 firmware to use RGB controls.");
@@ -228,6 +268,7 @@ export function createSongs() {
             timing.textContent = "";
             busy = sounding = false;
             status.textContent = "Connect Bluetooth to upload or record.";
+            displayStatus.textContent = "Connect Bluetooth to control the display.";
             controls();
         },
         notes(notes: ReadonlyMap<number, number>) {
